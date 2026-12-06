@@ -117,6 +117,7 @@ class TripQueryService:
                     "transactionId": normalized.get("transactionId"),
                     "source": normalized.get("source"),
                     "startTime": normalized.get("startTime"),
+                    "startTimeZone": normalized.get("startTimeZone"),
                     "endTime": normalized.get("endTime"),
                     "distance": normalized.get("distance"),
                     "startLocation": normalized.get("startLocation"),

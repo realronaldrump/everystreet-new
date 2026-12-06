@@ -178,6 +178,9 @@ def test_trip_map_bundle_uses_display_and_matched_materialized_paths() -> None:
     assert display_trip["point_count"] == 2
     assert matched_trip["point_count"] == 3
     assert "geom" not in display_trip
+    # The map shows each trip on the clock where it happened.
+    assert display_trip["start_time_zone"] == "UTC"
+    assert matched_trip["start_time_zone"] == "UTC"
     assert display_trip["estimated_cost"] == 5.25
     assert matched_trip["estimated_cost"] == 5.25
     assert display.json()["summary"]["total_driving_time"] == "1:00"

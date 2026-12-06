@@ -27,6 +27,7 @@ VISIT_TRIP_PROJECTION = {
     "transactionId": 1,
     "imei": 1,
     "startTime": 1,
+    "startTimeZone": 1,
     "endTime": 1,
     "destinationPlaceId": 1,
     "destinationGeoPoint": 1,

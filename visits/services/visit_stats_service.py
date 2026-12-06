@@ -606,6 +606,7 @@ class VisitStatsService:
                     transactionId=str(trip["transactionId"]),
                     endTime=visit["arrival_time"],
                     departureTime=visit["departure_time"],
+                    timeZone=trip.get("startTimeZone"),
                     timeSpent=duration_str,
                     timeSinceLastVisit=time_since_last_str,
                     source=trip.get("source"),

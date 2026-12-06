@@ -2,7 +2,7 @@
 import { resolveMapStyle } from "../core/map-style-resolver.js";
 import { readToken } from "../core/theme-tokens.js";
 import { createMap } from "../map-core.js";
-import { DateUtils } from "../utils.js";
+import { formatTripTime } from "../utils.js";
 import { VisitsGeometry } from "./geometry.js";
 
 class TripViewer {
@@ -22,18 +22,12 @@ class TripViewer {
       return;
     }
 
-    const startTime = trip.startTime
-      ? DateUtils.formatForDisplay(trip.startTime, {
-          dateStyle: "medium",
-          timeStyle: "short",
-        })
-      : "Unknown";
-    const endTime = trip.endTime
-      ? DateUtils.formatForDisplay(trip.endTime, {
-          dateStyle: "medium",
-          timeStyle: "short",
-        })
-      : "Unknown";
+    // Times read on the clock where the trip happened.
+    const tripClock = { dateStyle: "medium", timeStyle: "short" };
+    const startTime =
+      formatTripTime(trip.startTime, trip.startTimeZone, tripClock) ?? "Unknown";
+    const endTime =
+      formatTripTime(trip.endTime, trip.startTimeZone, tripClock) ?? "Unknown";
 
     let formattedDistance = "Unknown";
     if (trip.distance) {

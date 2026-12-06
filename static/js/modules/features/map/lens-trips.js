@@ -9,7 +9,12 @@
 import store from "../../core/store.js";
 import layerManager from "../../layer-manager.js";
 import mapManager from "../../map-manager.js";
-import { escapeHtml, formatCurrency } from "../../utils.js";
+import {
+  escapeHtml,
+  formatCurrency,
+  formatTripTime,
+  tripLocalParts,
+} from "../../utils.js";
 import {
   getTripLayerHeatmapPreference,
   setTripLayerHeatmapPreference,
@@ -19,15 +24,8 @@ import {
 const MAX_JOURNAL_ROWS = 200;
 const SELECTION_SYNC_MS = 400;
 
-const timeFmt = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric",
-  minute: "2-digit",
-});
-const dayFmt = new Intl.DateTimeFormat(undefined, {
-  weekday: "short",
-  month: "short",
-  day: "numeric",
-});
+const TIME_FORMAT = { hour: "numeric", minute: "2-digit" };
+const DAY_FORMAT = { weekday: "short", month: "short", day: "numeric" };
 
 export function formatDurationShort(seconds) {
   const total = Math.max(0, Math.round(Number(seconds) || 0));
@@ -171,17 +169,24 @@ export default function createTripsLens({ registerCleanup }) {
     const visibleTrips = trips.slice(0, MAX_JOURNAL_ROWS);
 
     for (const trip of visibleTrips) {
-      const started = new Date(trip.start_time);
-      if (Number.isNaN(started.getTime())) {
+      // Days and times follow the clock where each trip happened.
+      const zone = trip.start_time_zone;
+      const started = tripLocalParts(trip.start_time, zone);
+      if (!started) {
         continue;
       }
 
-      const dayKey = started.toDateString();
+      const dayKey = started.dateKey;
       if (dayKey !== currentDayKey) {
         currentDayKey = dayKey;
         const heading = document.createElement("li");
         heading.className = "journal-day";
-        heading.textContent = dayFmt.format(started);
+        heading.textContent = formatTripTime(
+          trip.start_time,
+          zone,
+          DAY_FORMAT,
+          undefined
+        );
         fragment.appendChild(heading);
       }
 
@@ -195,7 +200,7 @@ export default function createTripsLens({ registerCleanup }) {
       const distance =
         trip.distance_miles != null ? `${trip.distance_miles.toFixed(1)} mi` : "—";
       button.innerHTML =
-        `<span class="journal-time">${escapeHtml(timeFmt.format(started))}</span>` +
+        `<span class="journal-time">${escapeHtml(formatTripTime(trip.start_time, zone, TIME_FORMAT, undefined))}</span>` +
         `<span class="journal-dest">${escapeHtml(trip.destination || "Unknown destination")}</span>` +
         `<span class="journal-metric">${escapeHtml(distance)}</span>`;
       button.addEventListener("click", () => {

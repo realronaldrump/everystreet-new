@@ -463,6 +463,7 @@ async def list_trips_for_route(
         trip_data = {
             "transactionId": data.get("transactionId"),
             "startTime": data.get("startTime"),
+            "startTimeZone": data.get("startTimeZone"),
             "endTime": data.get("endTime"),
             "distance": data.get("distance"),
             "duration": TripSerializer.calculate_duration_seconds(data),

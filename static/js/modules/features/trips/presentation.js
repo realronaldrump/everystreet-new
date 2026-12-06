@@ -4,11 +4,12 @@
  */
 
 import {
-  formatDateTime,
   formatDuration,
   formatRelativeTimeLong,
+  formatTripTime,
   sanitizeLocation,
   toFiniteNumber,
+  tripLocalParts,
 } from "../../utils.js";
 import { readToken } from "../../core/theme-tokens.js";
 
@@ -30,9 +31,10 @@ export function generateSmartTitle(trip) {
   const endLocText = getLocationText(trip.destination);
   const startLoc = startLocText.toLowerCase();
   const endLoc = endLocText.toLowerCase();
-  const startTime = new Date(trip.startTime);
-  const hour = startTime.getHours();
-  const day = startTime.getDay();
+  // Morning, evening and weekend are judged on the clock where the trip ran.
+  const local = tripLocalParts(trip.startTime, trip.startTimeZone);
+  const hour = local ? local.hour : Number.NaN;
+  const day = local ? local.weekday : Number.NaN;
 
   // Determine trip characteristics
   const isWeekend = day === 0 || day === 6;
@@ -130,13 +132,14 @@ export function getTripUiColors() {
   };
 }
 
-export function formatRelativeTime(dateStr) {
+export function formatRelativeTime(dateStr, timeZone) {
   return formatRelativeTimeLong(dateStr, {
     capitalize: true,
     maxDays: 7,
     default: "--",
     yesterdayLabel: "Yesterday",
-    fallbackFormatter: () => formatDateTime(dateStr),
+    fallbackFormatter: () =>
+      formatTripTime(dateStr, timeZone, { hour12: true }) ?? "--",
   });
 }
 

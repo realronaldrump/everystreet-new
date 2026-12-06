@@ -1,10 +1,16 @@
 import {
   escapeHtml,
   formatForDisplay,
+  formatTripTime,
   parseDurationToSeconds,
 } from "../utils/formatting.js";
 
-function renderDate(data, type, options, icon = "", missingLabel = "N/A") {
+function renderDate(
+  data,
+  type,
+  options,
+  { icon = "", missingLabel = "N/A", tripZone } = {}
+) {
   const timestamp = data ? Date.parse(data) : NaN;
   if (type === "sort" || type === "type") {
     return Number.isFinite(timestamp) ? timestamp : 0;
@@ -12,7 +18,11 @@ function renderDate(data, type, options, icon = "", missingLabel = "N/A") {
   if (!Number.isFinite(timestamp)) {
     return missingLabel;
   }
-  const formatted = formatForDisplay(data, options);
+  // Visit times read on the clock where the arriving trip happened.
+  const formatted =
+    tripZone === undefined
+      ? formatForDisplay(data, options)
+      : formatTripTime(data, tripZone, options);
   return type === "display"
     ? `${icon ? `<i class="${icon} me-1" aria-hidden="true"></i>` : ""}${escapeHtml(formatted)}`
     : formatted;
@@ -81,7 +91,10 @@ function createVisitsTable({ onPlaceSelected }) {
         className: "date-cell",
         type: "num",
         render: (data, type) =>
-          renderDate(data, type, { dateStyle: "medium" }, "far fa-calendar", "—"),
+          renderDate(data, type, { dateStyle: "medium" }, {
+            icon: "far fa-calendar",
+            missingLabel: "—",
+          }),
         createdCell: (td, _cellData, _rowData, _row, col) => {
           $(td).attr("data-label", headers[col]);
         },
@@ -92,7 +105,10 @@ function createVisitsTable({ onPlaceSelected }) {
         className: "date-cell",
         type: "num",
         render: (data, type) =>
-          renderDate(data, type, { dateStyle: "medium" }, "far fa-calendar-check", "—"),
+          renderDate(data, type, { dateStyle: "medium" }, {
+            icon: "far fa-calendar-check",
+            missingLabel: "—",
+          }),
         createdCell: (td, _cellData, _rowData, _row, col) => {
           $(td).attr("data-label", headers[col]);
         },
@@ -173,7 +189,8 @@ function createTripsTable({ onTripSelected }) {
         data: (row) => resolveTripTime(row),
         defaultContent: "",
         type: "num",
-        render: (data, type) => renderDate(data, type, { dateStyle: "medium" }),
+        render: (data, type, row) =>
+          renderDate(data, type, { dateStyle: "medium" }, { tripZone: row?.timeZone }),
         createdCell: (td, _cellData, _rowData, _row, col) => {
           $(td).attr("data-label", headers[col]);
         },
@@ -182,7 +199,8 @@ function createTripsTable({ onTripSelected }) {
         data: (row) => resolveTripTime(row),
         defaultContent: "",
         type: "num",
-        render: (data, type) => renderDate(data, type, { timeStyle: "short" }),
+        render: (data, type, row) =>
+          renderDate(data, type, { timeStyle: "short" }, { tripZone: row?.timeZone }),
         createdCell: (td, _cellData, _rowData, _row, col) => {
           $(td).attr("data-label", headers[col]);
         },
@@ -191,7 +209,8 @@ function createTripsTable({ onTripSelected }) {
         data: "departureTime",
         defaultContent: "",
         type: "num",
-        render: (data, type) => renderDate(data, type, { timeStyle: "short" }),
+        render: (data, type, row) =>
+          renderDate(data, type, { timeStyle: "short" }, { tripZone: row?.timeZone }),
         createdCell: (td, _cellData, _rowData, _row, col) => {
           $(td).attr("data-label", headers[col]);
         },

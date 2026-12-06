@@ -2,10 +2,10 @@ import { createMap } from "../../map-core.js";
 import { readToken } from "../../core/theme-tokens.js";
 import store from "../../core/store.js";
 import {
-  formatDateTime,
   formatDuration,
   formatMiles,
   formatSpeed,
+  formatTripTime,
   sanitizeLocation,
 } from "../../utils.js";
 
@@ -52,7 +52,8 @@ export default async function initTripDetail({ api, signal, cleanup } = {}) {
     );
     if (signal?.aborted) return;
     if (!trip) throw new Error("This trip is unavailable.");
-    find("date").textContent = formatDateTime(trip.startTime);
+    find("date").textContent =
+      formatTripTime(trip.startTime, trip.startTimeZone, { hour12: true }) ?? "--";
     find("journey").textContent =
       `${sanitizeLocation(trip.startLocation)} → ${sanitizeLocation(trip.destination)}`;
     const seconds = Math.max(

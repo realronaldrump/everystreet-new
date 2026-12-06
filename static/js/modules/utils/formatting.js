@@ -540,6 +540,116 @@ export function formatTimeOnly(isoString) {
   });
 }
 
+// ============================================================================
+// Trip-Local Time
+// ============================================================================
+
+const UTC_OFFSET_ZONE = /^([+-])(\d{2}):?(\d{2})$/;
+const WEEKDAY_INDEX = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+const resolvedTripZones = new Map();
+
+/**
+ * Resolve a trip's stored zone (an IANA name such as "America/Chicago", or a
+ * UTC offset such as "-0600") to the Intl zone and shift that render it.
+ * Returns null when the trip records no usable zone.
+ */
+function resolveTripZone(zone) {
+  const text = typeof zone === "string" ? zone.trim() : "";
+  if (!text) {
+    return null;
+  }
+  if (resolvedTripZones.has(text)) {
+    return resolvedTripZones.get(text);
+  }
+  let resolved = null;
+  const offset = UTC_OFFSET_ZONE.exec(text);
+  if (offset) {
+    const hours = Number(offset[2]);
+    const minutes = Number(offset[3]);
+    if (hours <= 23 && minutes <= 59) {
+      const sign = offset[1] === "-" ? -1 : 1;
+      resolved = { timeZone: "UTC", shiftMs: sign * (hours * 60 + minutes) * 60000 };
+    }
+  } else {
+    try {
+      Intl.DateTimeFormat("en-US", { timeZone: text });
+      resolved = { timeZone: text, shiftMs: 0 };
+    } catch {
+      resolved = null;
+    }
+  }
+  resolvedTripZones.set(text, resolved);
+  return resolved;
+}
+
+function toTripClock(value, zone) {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const time = (value instanceof Date ? value : new Date(value)).getTime();
+  if (Number.isNaN(time)) {
+    return null;
+  }
+  const resolved = resolveTripZone(zone);
+  return resolved
+    ? { date: new Date(time + resolved.shiftMs), timeZone: resolved.timeZone }
+    : { date: new Date(time), timeZone: undefined };
+}
+
+/**
+ * Format a trip timestamp on the clock where the trip happened, as Bouncie
+ * does and as the server's trip-local date filters do. A trip with no usable
+ * zone falls back to the viewer's zone. Do not request `timeZoneName`: an
+ * offset zone renders through UTC.
+ * @param {string|Date|number} value - Trip timestamp
+ * @param {string|null|undefined} zone - The trip's stored `startTimeZone`
+ * @param {Intl.DateTimeFormatOptions} [options]
+ * @param {string|undefined} [locale="en-US"]
+ * @returns {string|null} Formatted text, or null when the value is not a time
+ */
+export function formatTripTime(value, zone, options = {}, locale = "en-US") {
+  const clock = toTripClock(value, zone);
+  if (!clock) {
+    return null;
+  }
+  const formatOptions = clock.timeZone
+    ? { ...options, timeZone: clock.timeZone }
+    : options;
+  return clock.date.toLocaleString(locale, formatOptions);
+}
+
+/**
+ * Calendar date, hour and weekday of a trip timestamp on the trip's own clock.
+ * @param {string|Date|number} value - Trip timestamp
+ * @param {string|null|undefined} zone - The trip's stored `startTimeZone`
+ * @returns {{dateKey: string, hour: number, weekday: number}|null}
+ *   `dateKey` is YYYY-MM-DD, `hour` is 0-23, `weekday` is 0 (Sunday) to 6
+ */
+export function tripLocalParts(value, zone) {
+  const clock = toTripClock(value, zone);
+  if (!clock) {
+    return null;
+  }
+  const parts = {};
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: clock.timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23",
+    weekday: "short",
+  });
+  for (const part of formatter.formatToParts(clock.date)) {
+    parts[part.type] = part.value;
+  }
+  return {
+    dateKey: `${parts.year}-${parts.month}-${parts.day}`,
+    hour: Number(parts.hour) % 24,
+    weekday: WEEKDAY_INDEX[parts.weekday],
+  };
+}
+
 /**
  * Format a Date object to YYYY-MM-DD string
  * @param {Date|string} date - Date to format

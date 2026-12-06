@@ -57,6 +57,7 @@ class EncodedGeometryLOD(BaseModel):
 class TripMapFeature(BaseModel):
     id: str
     start_time: datetime
+    start_time_zone: str | None = None
     end_time: datetime | None = None
     imei: str
     distance_miles: float | None = None
@@ -504,6 +505,7 @@ async def get_trip_map_bundle(
         "clip_to_coverage": coverage_clip.enabled,
         "path_version": TRIP_MAP_PATH_VERSION,
         "cost_version": 1,
+        "time_zone_version": 1,
     }
     revision = hashlib.sha1(  # nosec B324
         json.dumps(revision_source, sort_keys=True).encode("utf-8"),
@@ -599,8 +601,6 @@ async def get_trip_map_bundle(
         features.append(feature)
 
     summary = _build_trip_map_summary(features)
-    for feature in features:
-        feature.pop("start_time_zone", None)
 
     payload = {
         "revision": revision,

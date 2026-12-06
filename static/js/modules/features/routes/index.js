@@ -40,6 +40,7 @@ import {
   formatDuration,
   formatMiles,
   formatPercentage,
+  formatTripTime,
   isAbortError,
   sanitizeLocation,
 } from "../../utils.js";
@@ -865,11 +866,9 @@ function setModalTrips(trips, totalTrips = null) {
   }
   trips.forEach((trip) => {
     const tx = trip.transactionId;
-    const startDt = trip.startTime ? new Date(trip.startTime) : null;
     const when =
-      startDt && !Number.isNaN(startDt.getTime())
-        ? startDt.toLocaleString()
-        : "Unknown time";
+      formatTripTime(trip.startTime, trip.startTimeZone, {}, undefined) ??
+      "Unknown time";
     const dist =
       typeof trip.distance === "number" ? `${trip.distance.toFixed(1)} mi` : "--";
     const dur =

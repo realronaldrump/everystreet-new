@@ -7,10 +7,10 @@ import notificationManager from "../ui/notifications.js";
 import { isAbortError } from "../utils.js";
 import {
   escapeHtml,
-  formatDateTime,
   formatGallons,
   formatMiles,
   formatSpeed,
+  formatTripTime,
 } from "../utils.js";
 import { fetchDrilldownTrips, fetchTimePeriodTrips } from "./api.js";
 import { formatDuration, formatHourLabel, getDateRange } from "./formatters.js";
@@ -104,25 +104,16 @@ function parseDateMs(value) {
 }
 
 export function formatTripDateTime(value, timeZone) {
-  const offset = /^([+-])(\d{2}):?(\d{2})$/.exec(timeZone || "");
-  if (offset) {
-    const minutes =
-      (Number(offset[2]) * 60 + Number(offset[3])) * (offset[1] === "+" ? 1 : -1);
-    value = new Date(new Date(value).getTime() + minutes * 60000);
-    timeZone = "UTC";
-  }
-  return formatDateTime(value, {
-    default: "-",
-    formatOptions: {
-      timeZone: timeZone || "UTC",
+  return (
+    formatTripTime(value, timeZone, {
       year: "numeric",
       month: "short",
       day: "numeric",
       hour: "numeric",
       minute: "2-digit",
       hour12: true,
-    },
-  });
+    }) ?? "-"
+  );
 }
 
 function formatLocation(location) {

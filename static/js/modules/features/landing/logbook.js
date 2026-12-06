@@ -3,7 +3,7 @@
  * and wheel-time figure of the "Today" ledger that name the selected range.
  */
 
-import { formatDurationCompact } from "../../utils/formatting.js";
+import { formatDurationCompact, formatTripTime } from "../../utils/formatting.js";
 import { DateUtils, formatNumber } from "../../utils.js";
 
 const LOGBOOK_ROWS = 5;
@@ -48,6 +48,7 @@ function logbookRow(trip) {
   const start = parseTime(trip.startTime);
   const end = parseTime(trip.endTime);
   const when = start || end;
+  const zone = trip.startTimeZone;
   const destination = formatDestination(trip.destination);
 
   let destContent = destination;
@@ -65,13 +66,13 @@ function logbookRow(trip) {
     cell(
       "logbook-date",
       when
-        ? when.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+        ? formatTripTime(when, zone, { month: "short", day: "numeric" }, undefined)
         : "--"
     ),
     cell(
       "logbook-time",
       when
-        ? when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+        ? formatTripTime(when, zone, { hour: "numeric", minute: "2-digit" }, undefined)
         : ""
     ),
     cell("logbook-dest", destContent),

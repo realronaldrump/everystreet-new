@@ -168,6 +168,7 @@ class VisitResponse(BaseModel):
     transactionId: str
     endTime: datetime | None = None
     departureTime: datetime | None = None
+    timeZone: str | None = None
     timeSpent: str | None = None
     timeSinceLastVisit: str | None = None
     source: str | None = None

@@ -105,6 +105,12 @@ test("trip table sorts arrival, departure and duration by actual values", (t) =>
     assert.equal(render(null, "sort"), 0);
     assert.equal(render("invalid", "display"), "N/A");
   }
+  // Arrival and departure read on the arriving trip's clock.
+  const waco = { timeZone: "-0600" };
+  const plain = (text) => String(text).replace(/\s/gu, " ");
+  assert.equal(plain(config.columns[1].render(timestamp, "display", waco)), "Sep 21, 2026");
+  assert.equal(plain(config.columns[2].render(timestamp, "display", waco)), "11:59 PM");
+  assert.equal(plain(config.columns[3].render(timestamp, "display", waco)), "11:59 PM");
   assert.equal(config.columns[4].render("1d 2h 05m", "sort"), 93900);
   assert.equal(config.columns[5].render("30m", "sort"), 1800);
   assert.equal(config.columns[6].orderable, false);

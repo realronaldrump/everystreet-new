@@ -1270,7 +1270,7 @@ function createTripCard(trip) {
 
   // Format times
   const duration = trip.duration ? formatDuration(trip.duration) : "--";
-  const timeAgo = formatRelativeTime(trip.startTime);
+  const timeAgo = formatRelativeTime(trip.startTime, trip.startTimeZone);
   const tripCost = formatCurrency(trip.estimated_cost);
   const footerLabel = inactive ? `Excluded from totals · ${timeAgo}` : timeAgo;
 

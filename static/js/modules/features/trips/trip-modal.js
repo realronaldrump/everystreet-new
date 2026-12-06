@@ -19,8 +19,8 @@ import notificationManager from "../../ui/notifications.js";
 import {
   escapeHtml,
   formatCurrency,
-  formatDateTime,
   formatDuration,
+  formatTripTime,
   isAbortError,
   sanitizeLocation,
   toFiniteNumber,
@@ -836,7 +836,8 @@ function updateModalContent(trip) {
     titleEl.textContent = title;
   }
   if (dateEl) {
-    dateEl.textContent = formatDateTime(trip.startTime);
+    dateEl.textContent =
+      formatTripTime(trip.startTime, trip.startTimeZone, { hour12: true }) ?? "--";
   }
   if (tripIdEl) {
     tripIdEl.textContent = trip.transactionId;

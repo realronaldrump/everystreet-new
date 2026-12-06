@@ -73,6 +73,7 @@ async def test_recent_trip_history_returns_only_visible_bouncie_trips(
         transactionId="newer-visible",
         source="bouncie",
         startTime=datetime(2026, 7, 12, 20, tzinfo=UTC),
+        startTimeZone="-0500",
         endTime=datetime(2026, 7, 12, 21, tzinfo=UTC),
         distance=4.8,
         destination={"formatted_address": "Home"},
@@ -103,6 +104,8 @@ async def test_recent_trip_history_returns_only_visible_bouncie_trips(
         "older-visible",
     ]
     assert trips[0]["endTime"] == "2026-07-12T21:00:00+00:00"
+    assert trips[0]["startTimeZone"] == "-0500"
+    assert trips[1]["startTimeZone"] is None
     assert trips[0]["destinationGeoPoint"] == {
         "type": "Point",
         "coordinates": [-97.1, 32.1],

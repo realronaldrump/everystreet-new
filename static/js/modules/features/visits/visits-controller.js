@@ -5,7 +5,7 @@
 import { readToken } from "../../core/theme-tokens.js";
 import confirmationDialog from "../../ui/confirmation-dialog.js";
 import { M_TO_FT } from "../../utils/geo-math.js";
-import { escapeHtml, parseDurationToSeconds } from "../../utils.js";
+import { escapeHtml, formatTripTime, parseDurationToSeconds } from "../../utils.js";
 import { createVisitsDataService } from "../../visits/data-service.js";
 import { renderGeometryPreview } from "../../visits/preview-map-renderer.js";
 import VisitsManager from "../../visits/visits-manager.js";
@@ -1199,16 +1199,18 @@ class VisitsPageController {
     return "slate";
   }
 
-  formatDate(dateString) {
+  formatDate(dateString, tripZone = null) {
     if (!dateString) {
       return "N/A";
     }
     const date = new Date(dateString);
-    return date.toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      year: date.getFullYear() !== new Date().getFullYear() ? "numeric" : undefined,
-    });
+    return (
+      formatTripTime(date, tripZone, {
+        month: "short",
+        day: "numeric",
+        year: date.getFullYear() !== new Date().getFullYear() ? "numeric" : undefined,
+      }) ?? "N/A"
+    );
   }
 
   formatRelativeDate(dateString) {
@@ -1352,6 +1354,10 @@ class VisitsPageController {
 
     const fragment = document.createDocumentFragment();
 
+    // Arrival and departure read on the clock where the arriving trip happened.
+    const visitClock = (value, zone) =>
+      formatTripTime(value, zone, { hour: "numeric", minute: "2-digit" });
+
     for (let i = start; i < end; i++) {
       const trip = trips[i];
       const sinceLast = trip.timeSinceLastVisit;
@@ -1359,9 +1365,9 @@ class VisitsPageController {
       const item = document.createElement("div");
       item.className = "timeline-item";
       item.innerHTML = `
-        <div class="timeline-date">${this.formatDate(trip.endTime)}</div>
+        <div class="timeline-date">${this.formatDate(trip.endTime, trip.timeZone)}</div>
         <div class="timeline-content">
-          <span>${new Date(trip.endTime).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })} - ${trip.departureTime ? new Date(trip.departureTime).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "Unknown"}</span>
+          <span>${visitClock(trip.endTime, trip.timeZone) ?? "Unknown"} - ${visitClock(trip.departureTime, trip.timeZone) ?? "Unknown"}</span>
           <span class="duration">${escapeHtml(trip.timeSpent)}</span>
           ${sinceLast ? `<span class="since-last">${escapeHtml(sinceLast)} since previous visit</span>` : ""}
         </div>

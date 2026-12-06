@@ -117,8 +117,10 @@ const tripInteractions = {
       const numeric = Number(value);
       return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
     };
+    // Times read on the clock where the trip happened, as Bouncie shows them.
+    const zone = props.startTimeZone;
     const formatClock = (date) =>
-      date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+      utils.formatTripTime(date, zone, { hour: "numeric", minute: "2-digit" });
 
     const start = toDate(props.startTime);
     const end = toDate(props.endTime);
@@ -131,7 +133,7 @@ const tripInteractions = {
     }
 
     const dayLabel = hasStart
-      ? start.toLocaleDateString("en-US", {
+      ? utils.formatTripTime(start, zone, {
           weekday: "short",
           month: "short",
           day: "numeric",
@@ -140,8 +142,13 @@ const tripInteractions = {
       : "Date unknown";
     // A trip past midnight names the day it ended on.
     let endLabel = hasEnd ? formatClock(end) : "N/A";
-    if (hasStart && hasEnd && start.toDateString() !== end.toDateString()) {
-      endLabel = end.toLocaleString("en-US", {
+    if (
+      hasStart &&
+      hasEnd &&
+      utils.tripLocalParts(start, zone).dateKey !==
+        utils.tripLocalParts(end, zone).dateKey
+    ) {
+      endLabel = utils.formatTripTime(end, zone, {
         month: "short",
         day: "numeric",
         hour: "numeric",

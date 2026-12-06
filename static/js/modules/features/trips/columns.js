@@ -6,13 +6,12 @@
 import {
   escapeHtml,
   formatCurrency,
-  formatDateOnly,
   formatGallons,
   formatInteger,
   formatMiles,
   formatOdometer,
   formatSpeed,
-  formatTimeOnly,
+  formatTripTime,
   sanitizeLocation,
 } from "../../utils.js";
 import {
@@ -279,14 +278,14 @@ export const TRIP_TABLE_COLUMNS = [
     label: "Start Time",
     icon: "fa-play-circle",
     sortKey: "startTime",
-    render: (trip) => renderTimeCell(trip.startTime),
+    render: (trip) => renderTimeCell(trip.startTime, trip.startTimeZone),
   },
   {
     key: "endTime",
     label: "End Time",
     icon: "fa-stop-circle",
     sortKey: "endTime",
-    render: (trip) => renderTimeCell(trip.endTime),
+    render: (trip) => renderTimeCell(trip.endTime, trip.startTimeZone),
   },
   {
     key: "title",
@@ -430,14 +429,25 @@ function renderTripSelectCell(trip) {
 function renderDateCell(trip) {
   return `
     <div class="trip-table-date">
-      <strong>${escapeHtml(formatDateOnly(trip.startTime))}</strong>
-      <span>${escapeHtml(formatRelativeTime(trip.startTime))}</span>
+      <strong>${escapeHtml(
+        formatTripTime(trip.startTime, trip.startTimeZone, {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+        }) ?? "--"
+      )}</strong>
+      <span>${escapeHtml(formatRelativeTime(trip.startTime, trip.startTimeZone))}</span>
     </div>
   `;
 }
 
-function renderTimeCell(isoString) {
-  return `<span class="trip-table-text">${escapeHtml(formatTimeOnly(isoString))}</span>`;
+function renderTimeCell(isoString, zone) {
+  const time = formatTripTime(isoString, zone, {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  return `<span class="trip-table-text">${escapeHtml(time ?? "--")}</span>`;
 }
 
 function renderTripTitleCell(trip) {

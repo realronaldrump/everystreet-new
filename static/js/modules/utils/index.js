@@ -50,11 +50,13 @@ import {
   formatSpeed,
   formatTimeAgo,
   formatTimeOnly,
+  formatTripTime,
   formatVehicleName,
   formatWeekRange,
   parseDurationToSeconds,
   sanitizeLocation,
   toFiniteNumber,
+  tripLocalParts,
 } from "./formatting.js";
 
 export {
@@ -83,6 +85,7 @@ export {
   formatRelativeTimeShort,
   formatSpeed,
   formatTimeOnly,
+  formatTripTime,
   formatVehicleName,
   parseDurationToSeconds,
   getDeviceProfile,
@@ -94,6 +97,7 @@ export {
   setStorage,
   showNotification,
   toFiniteNumber,
+  tripLocalParts,
 };
 
 // Bundled object for consumers that use `utils.method()` pattern
@@ -130,6 +134,7 @@ const utils = {
   formatSpeed,
   formatTimeAgo,
   formatTimeOnly,
+  formatTripTime,
   formatVehicleName,
   formatWeekRange,
   parseDurationToSeconds,
@@ -147,6 +152,7 @@ const utils = {
   showNotification,
   throttle,
   toFiniteNumber,
+  tripLocalParts,
   yieldToBrowser,
 };
 

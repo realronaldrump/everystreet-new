@@ -131,6 +131,7 @@ function toTripProperties(trip, layerName, recency = 1) {
     imei: trip?.imei || "",
     source: layerName === "matchedTrips" ? "matched" : "bouncie",
     startTime: trip?.start_time || null,
+    startTimeZone: trip?.start_time_zone || null,
     endTime: trip?.end_time || null,
     distance: trip?.distance_miles ?? null,
     duration: trip?.duration_seconds ?? null,

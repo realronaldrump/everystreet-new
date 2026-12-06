@@ -363,6 +363,37 @@ async def test_compact_trip_read_filters_invisible_departures(beanie_db) -> None
 
 
 @pytest.mark.asyncio
+async def test_place_visits_carry_the_arriving_trip_zone(beanie_db) -> None:
+    await beanie_db.trips.insert_many(
+        [
+            {
+                "source": "bouncie",
+                "transactionId": "arrival",
+                "imei": "one",
+                "startTime": _at(8),
+                "startTimeZone": "-0600",
+                "endTime": _at(9),
+                "destinationPlaceId": "home",
+            },
+            {
+                "source": "bouncie",
+                "transactionId": "departure",
+                "imei": "one",
+                "startTime": _at(10),
+                "startTimeZone": "-0600",
+            },
+        ]
+    )
+
+    response = await VisitStatsService.get_trips_for_place(
+        SimpleNamespace(id="home", geometry=None, name="Home")
+    )
+
+    assert [visit.transactionId for visit in response.trips] == ["arrival"]
+    assert response.trips[0].timeZone == "-0600"
+
+
+@pytest.mark.asyncio
 async def test_suggestions_project_endpoints_instead_of_full_routes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
