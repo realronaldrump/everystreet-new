@@ -799,8 +799,14 @@
     inset-inline: 0;
     width: 100%;
     max-height: 70dvh;
+    padding-bottom: env(safe-area-inset-bottom, 0);
     transform-origin: bottom center;
     animation: sheetReveal 220ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+
+  /* The open sheet lives in the header; lift the header over the bottom nav. */
+  .app-header:has(.notif-history-panel:not([hidden])) {
+    z-index: var(--z-drawer);
   }
 
   @keyframes sheetReveal {

@@ -24,7 +24,9 @@
   transition:
     box-shadow 200ms cubic-bezier(0.4, 0, 0.2, 1),
     border-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
-  contain: layout style;
+
+  /* No layout containment: it would make the header the containing block of
+     its fixed children and pin the phone notification sheet above the screen. */
   background-color: var(--manual-paper);
   border-bottom-color: transparent;
   box-shadow: none;
