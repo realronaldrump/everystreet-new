@@ -12,8 +12,9 @@ an unrestricted database query surface.
 ## Security model
 
 - Authentication is intentionally `none`; every public tool declares `noauth`.
-- Read tools return bounded, purpose-built data. Large geometry is delivered to
-  app widgets through `_meta` or short-lived Redis view IDs instead of model text.
+- Trip coordinates, available telemetry and addresses are public to anyone with
+  the endpoint. Read tools return structured data directly to the model.
+  The confirmation card for goals and missions is the only custom ChatGPT UI.
 - Goal and mission writes use a two-step flow. ChatGPT may prepare an exact,
   signed action, but only the app-only confirmation widget can commit it after an
   explicit click. Tokens expire after 10 minutes and are single-use.
@@ -42,6 +43,30 @@ is `cf-tls-client-auth-cert-verified: success`.
 
 The technical app ID does not exist until ChatGPT registration, so `.app.json`
 must not be guessed or committed beforehand.
+
+## Trip and location questions
+
+- Use `find_trips` to search by time window, origin, destination, recurring
+  route, or proximity. A `near` filter takes latitude, longitude, radius in
+  meters, and a target of `route`, `start`, or `end`. Proximity results include
+  distance to the query point and sort nearest first. Follow `next_offset`
+  with the same filters to continue.
+- Use `get_trip_details` with the trip or transaction ID to read exact endpoints,
+  addresses, time zones, odometers, duration, distance, fuel, idle time, driving
+  events, and matching status when recorded. Its default page contains up to 50
+  raw GPS positions. Select `raw`, `matched`, `display`, or `samples` with
+  `track_source`. `point_counts` reports availability for each source.
+- Follow `track.next_offset` with the same trip ID and source to retrieve
+  the whole track in pages of up to 250 points. Coordinates are WGS84
+  longitude/latitude pairs. Segment indices and offsets preserve gaps.
+  Sample records carry their own timestamps and speeds when available.
+- Use `get_live_drive` for the latest recorded position and paged samples of an
+  active drive. It reads ephemeral Redis state. `get_coverage_streets` returns
+  street segments by area and optional street name. Request `include_geometry`
+  for their GeoJSON or for saved places in `analyze_places`.
+
+After a tool change, refresh the existing plugin in ChatGPT settings and start a
+new conversation to pick up its latest tool descriptions and parameters.
 
 ## Gas logging from photos
 

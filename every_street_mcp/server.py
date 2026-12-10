@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import json
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -21,6 +21,7 @@ from analytics.services.trip_analytics_service import TripAnalyticsService
 from core import live_tracking
 from core.auth import get_session_secret
 from core.redis import get_shared_redis
+from db.aggregation import aggregate_to_list
 from db.models import (
     CoverageArea,
     CoverageState,
@@ -39,17 +40,24 @@ from tracking.services.tracking_service import TrackingService
 from .fuel import FuelFillupInput, fuel_logging_context, save_fuel_fillup
 from .photo_metadata import FuelPhoto, inspect_photos
 from .security import ExactMcpPathAdapter, OpenAIMtlsProxyGuard
+from .trip_data import (
+    DETAIL_PROJECTION,
+    SUMMARY_PROJECTION,
+    TrackSource,
+    TripProximity,
+    sample_page,
+    trip_details,
+    trip_sample,
+    trip_summary,
+)
 
 SERVER_NAME = "every-street-intelligence"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 PUBLIC_APP_URL = "https://www.everystreet.me"
-EXPLORER_RESOURCE_URI = "ui://every-street/explorer-v1.html"
-LIVE_RESOURCE_URI = "ui://every-street/live-drive-v2.html"
 ACTION_RESOURCE_URI = "ui://every-street/action-review-v1.html"
-VIEW_TTL_SECONDS = 20 * 60
 ACTION_MAX_AGE_SECONDS = 10 * 60
 AUDIT_TTL_DAYS = 30
-TOOL_COUNT = 20
+TOOL_COUNT = 19
 MODEL_TOOL_COUNT = 18
 
 NOAUTH = [{"type": "noauth"}]
@@ -71,7 +79,10 @@ mcp = FastMCP(
     instructions=(
         "Every Street contains one owner's historical driving, live Redis trip state, "
         "street coverage, places, recurring routes, and vehicle economics. Use read "
-        "tools before preparing an action. Never imply that a live trip is historical "
+        "tools before preparing an action. Find historical trip IDs with find_trips. "
+        "Use get_trip_details for exact endpoints and ordered GPS pages. Follow "
+        "track.next_offset using the same trip_id and track_source. Report per-point times "
+        "and speeds only when stored in samples. Never imply that a live trip is historical "
         "or persisted. Writes require prepare_every_street_action followed by a user "
         "click in the action-review widget for goals and missions. For gas photos, "
         "Marquise (the Nissan) is always implied. Read get_fuel_logging_context, "
@@ -131,28 +142,6 @@ def _json_default(value: Any) -> Any:
     if hasattr(value, "model_dump"):
         return value.model_dump(mode="json")
     return str(value)
-
-
-def _public_trip(trip: Trip, *, include_identifiers: bool = True) -> dict[str, Any]:
-    result = {
-        "id": str(trip.id),
-        "start_time": _json_default(trip.startTime) if trip.startTime else None,
-        "end_time": _json_default(trip.endTime) if trip.endTime else None,
-        "distance_miles": trip.distance,
-        "average_speed_mph": trip.avgSpeed,
-        "maximum_speed_mph": trip.maxSpeed,
-        "fuel_gallons": trip.fuelConsumed,
-        "idle_seconds": trip.totalIdleDuration,
-        "destination_name": trip.destinationPlaceName,
-        "recurring_route_id": (
-            str(trip.recurringRouteId) if trip.recurringRouteId else None
-        ),
-        "validation_status": trip.validation_status,
-        "source": trip.source,
-    }
-    if include_identifiers:
-        result["transaction_id"] = trip.transactionId
-    return result
 
 
 def _date_query(
@@ -241,17 +230,6 @@ async def _start_tool(tool_name: str, *, limit: int = 60) -> float:
             f"Every Street rate limit reached for {tool_name}; retry next minute"
         )
     return time.monotonic()
-
-
-async def _save_view(payload: dict[str, Any]) -> str:
-    view_id = uuid.uuid4().hex
-    redis = await get_shared_redis()
-    await redis.setex(
-        f"mcp:view:{view_id}",
-        VIEW_TTL_SECONDS,
-        json.dumps(payload, default=_json_default, separators=(",", ":")),
-    )
-    return view_id
 
 
 def _action_serializer() -> URLSafeTimedSerializer:
@@ -433,7 +411,7 @@ async def analyze_driving_history(
 
 @mcp.tool(
     title="Find historical trips",
-    description="Find historical Bouncie trips by date window, destination name, and bounded result count.",
+    description="Find historical trips by date, origin or destination name/address, recurring route ID, or proximity to a GPS coordinate along the route, at departure, or at arrival. Results are newest first, or nearest first with near. Follow next_offset with the same filters. Use a returned ID with get_trip_details for exact coordinates and telemetry.",
     annotations=READ_ANNOTATIONS,
     meta=_tool_meta(invoking="Finding trips…", invoked="Trips found"),
     structured_output=False,
@@ -451,73 +429,120 @@ async def find_trips(
     end: datetime | None = None,
     destination: str | None = None,
     limit: int = 20,
+    offset: int = 0,
+    origin: str | None = None,
+    recurring_route_id: str | None = None,
+    near: TripProximity | None = None,
 ) -> CallToolResult:
     started = await _start_tool("find_trips")
     query, start_at, end_at = _date_query(preset, start, end)
-    if destination:
-        query["destinationPlaceName"] = {"$regex": destination.strip(), "$options": "i"}
+    filters = []
+    for term, fields in (
+        (
+            origin,
+            ("startPlaceName", "startLocation.formatted_address", "startLocation"),
+        ),
+        (
+            destination,
+            ("destinationPlaceName", "destination.formatted_address", "destination"),
+        ),
+    ):
+        if term and term.strip():
+            pattern = {"$regex": re.escape(term.strip()), "$options": "i"}
+            filters.append({"$or": [{field: pattern} for field in fields]})
+    if filters:
+        query["$and"] = filters
+    if recurring_route_id:
+        query["recurringRouteId"] = PydanticObjectId(recurring_route_id)
+    if offset < 0:
+        raise ValueError("Offset must be nonnegative")
     limit = min(max(int(limit), 1), 50)
-    trips = await Trip.find(query).sort(-Trip.startTime).limit(limit).to_list()
+    if near:
+        selection = near.near_stage(query)
+        projection = {**SUMMARY_PROJECTION, "distance_to_query_meters": 1}
+        ordering = {"distance_to_query_meters": 1, "_id": -1}
+    else:
+        selection = {"$match": query}
+        projection = SUMMARY_PROJECTION
+        ordering = {"startTime": -1, "_id": -1}
+    rows = await aggregate_to_list(
+        Trip,
+        [
+            selection,
+            {"$project": projection},
+            {"$sort": ordering},
+            {"$skip": offset},
+            {"$limit": limit + 1},
+        ],
+        length=limit + 1,
+    )
+    trips = rows[:limit]
     structured = {
         "window": {
             "preset": preset,
             "start": _json_default(start_at) if start_at else None,
             "end": _json_default(end_at) if end_at else None,
         },
-        "trips": [_public_trip(trip) for trip in trips],
-        "has_more": len(trips) == limit,
+        "trips": [trip_summary(trip) for trip in trips],
+        "offset": offset,
+        "has_more": len(rows) > limit,
+        "next_offset": offset + limit if len(rows) > limit else None,
     }
     await _audit("find_trips", started, result_count=len(trips))
     return _result(f"Found {len(trips)} historical trips.", structured)
 
 
 @mcp.tool(
-    title="Get historical trip details",
-    description="Get metrics and map-ready geometry for one historical trip by database or transaction ID.",
-    annotations=READ_ANNOTATIONS,
-    meta=_tool_meta(
-        resource_uri=EXPLORER_RESOURCE_URI,
-        invoking="Loading trip…",
-        invoked="Trip ready",
+    title="Get historical trip details and coordinates",
+    description=(
+        "Read trip metrics, geocoded endpoints and a full-precision page of coordinates by trip or transaction ID. "
+        "Choose track_source: raw = recorded GPS geometry, matched = road-snapped geometry, "
+        "display = processed display geometry, samples = stored observations with timestamps and speeds when available. "
+        "Geometry pairs are [longitude, latitude] in WGS84. Preserve segment breaks. "
+        "Check point_counts for available sources. Repeat with the same source and track.next_offset until null."
     ),
+    annotations=READ_ANNOTATIONS,
+    meta=_tool_meta(invoking="Loading trip…", invoked="Trip ready"),
     structured_output=False,
 )
-async def get_trip_details(trip_id: str) -> CallToolResult:
+async def get_trip_details(
+    trip_id: str, track_source: TrackSource = "raw", offset: int = 0, limit: int = 50
+) -> CallToolResult:
     started = await _start_tool("get_trip_details")
-    trip = None
-    if len(trip_id) == 24:
-        try:
-            trip = await Trip.get(PydanticObjectId(trip_id))
-        except Exception:
-            trip = None
-    if trip is None:
-        trip = await Trip.find_one({"transactionId": trip_id})
-    if trip is None:
+    collection = Trip.get_pymongo_collection()
+    row = None
+    if PydanticObjectId.is_valid(trip_id):
+        row = await collection.find_one(
+            {"_id": PydanticObjectId(trip_id)}, DETAIL_PROJECTION
+        )
+    if row is None:
+        row = await collection.find_one({"transactionId": trip_id}, DETAIL_PROJECTION)
+    if row is None:
         raise ValueError("Historical trip not found")
-    geometry = trip.displayGps or trip.matchedGps or trip.gps
-    structured = {"trip": _public_trip(trip)}
+    details = trip_details(row, track_source, offset, limit)
     await _audit("get_trip_details", started, result_count=1)
     return _result(
-        "Historical trip details are ready.",
-        structured,
-        hidden={"map": {"type": "trip", "geometry": geometry}},
+        f"Historical trip details and {details['track']['returned']} of "
+        f"{details['track']['total']} {track_source} points.",
+        details,
     )
 
 
 @mcp.tool(
     title="Analyze places",
-    description="List saved places and summarize their historical trip usage without exposing place geometry to the model.",
+    description="List saved places with trip counts and IDs. Set include_geometry to read their stored GeoJSON boundaries.",
     annotations=READ_ANNOTATIONS,
     meta=_tool_meta(invoking="Analyzing places…", invoked="Places ready"),
     structured_output=False,
 )
-async def analyze_places(limit: int = 50) -> CallToolResult:
+async def analyze_places(
+    limit: int = 50, include_geometry: bool = False
+) -> CallToolResult:
     started = await _start_tool("analyze_places", limit=10)
     places = (
         await Place.find_all().sort(Place.name).limit(min(max(limit, 1), 100)).to_list()
     )
     rows = []
-    hidden_geometries: dict[str, Any] = {}
     for place in places:
         place_id = str(place.id)
         visit_count = await Trip.find(
@@ -530,14 +555,19 @@ async def analyze_places(limit: int = 50) -> CallToolResult:
                 ],
             },
         ).count()
-        rows.append({"id": place_id, "name": place.name, "trip_count": visit_count})
-        hidden_geometries[place_id] = place.geometry
+        rows.append(
+            {
+                "id": place_id,
+                "name": place.name,
+                "trip_count": visit_count,
+                **({"geometry": place.geometry} if include_geometry else {}),
+            }
+        )
     rows.sort(key=lambda row: (-int(row["trip_count"]), str(row["name"])))
     await _audit("analyze_places", started, result_count=len(rows))
     return _result(
         f"Analyzed {len(rows)} saved places.",
         {"places": rows},
-        hidden={"place_geometries": hidden_geometries},
     )
 
 
@@ -671,16 +701,15 @@ async def recommend_coverage_missions(
 
 @mcp.tool(
     title="Get live drive",
-    description="Get the current Redis-backed live drive. This never treats live state as historical trip data.",
+    description="Read the current ephemeral drive, latest recorded location and a page of timestamped samples. Use offset and limit (1 to 250) for earlier or later samples. Live state can change between calls.",
     annotations=READ_ANNOTATIONS,
     meta=_tool_meta(
-        resource_uri=LIVE_RESOURCE_URI,
         invoking="Checking live drive…",
         invoked="Live drive checked",
     ),
     structured_output=False,
 )
-async def get_live_drive() -> CallToolResult:
+async def get_live_drive(offset: int = 0, limit: int = 50) -> CallToolResult:
     started = await _start_tool("get_live_drive")
     if not await live_tracking.is_enabled():
         await _audit("get_live_drive", started, result_count=0)
@@ -692,6 +721,7 @@ async def get_live_drive() -> CallToolResult:
     if not live:
         await _audit("get_live_drive", started, result_count=0)
         return _result("No drive is currently active.", {"active": False})
+    samples = live.get("coordinates") or []
     structured = {
         "active": True,
         "transaction_id": live.get("transactionId"),
@@ -703,12 +733,13 @@ async def get_live_drive() -> CallToolResult:
         "maximum_speed_mph": live.get("maxSpeed"),
         "points_recorded": live.get("pointsRecorded"),
         "ephemeral": True,
+        "latest_sample": trip_sample(samples[-1]) if samples else None,
+        "track": sample_page(samples, offset, limit),
     }
     await _audit("get_live_drive", started, result_count=1)
     return _result(
         "A live Redis-backed drive is active.",
         structured,
-        hidden={"live_trip": live},
     )
 
 
@@ -835,59 +866,68 @@ async def get_system_health() -> CallToolResult:
 
 
 @mcp.tool(
-    title="Open Every Street explorer",
-    description="Render a fullscreen map and analytical coverage explorer for one area.",
+    title="Get coverage street segments",
+    description="Read street names, coverage status, distance and optional GeoJSON geometry in one coverage area. Filter by street_name and follow next_offset with the same filters.",
     annotations=READ_ANNOTATIONS,
-    meta=_tool_meta(
-        resource_uri=EXPLORER_RESOURCE_URI,
-        invoking="Building explorer…",
-        invoked="Explorer ready",
-    ),
+    meta=_tool_meta(invoking="Reading streets…", invoked="Street segments ready"),
     structured_output=False,
 )
-async def render_every_street_explorer(area_id: str) -> CallToolResult:
-    started = await _start_tool("render_every_street_explorer", limit=10)
+async def get_coverage_streets(
+    area_id: str,
+    street_name: str | None = None,
+    include_geometry: bool = False,
+    offset: int = 0,
+    limit: int = 10,
+) -> CallToolResult:
+    started = await _start_tool("get_coverage_streets")
     oid = PydanticObjectId(area_id)
     area = await CoverageArea.get(oid)
     if area is None:
         raise ValueError("Coverage area not found")
-    intelligence = await CoverageIntelligenceService.get_intelligence(oid)
-    streets = await Street.find(
-        {"area_id": oid, "area_version": area.area_version},
+    if offset < 0 or not 1 <= limit <= 50:
+        raise ValueError("Use a nonnegative offset and a limit from 1 to 50")
+    query = {"area_id": oid, "area_version": area.area_version}
+    if street_name and street_name.strip():
+        query["street_name"] = {
+            "$regex": re.escape(street_name.strip()),
+            "$options": "i",
+        }
+    streets = (
+        await Street.find(query)
+        .sort("segment_id")
+        .skip(offset)
+        .limit(limit + 1)
+        .to_list()
+    )
+    page = streets[:limit]
+    states = await CoverageState.find(
+        {"area_id": oid, "segment_id": {"$in": [street.segment_id for street in page]}}
     ).to_list()
-    states = await CoverageState.find({"area_id": oid}).to_list()
-    status_by_segment = {state.segment_id: state.status for state in states}
-    view_payload = {
-        "area": {
-            "id": str(area.id),
-            "name": area.display_name,
-            "boundary": area.boundary,
-            "bounding_box": area.bounding_box,
-        },
-        "features": [
+    by_segment = {state.segment_id: state for state in states}
+    rows = []
+    for street in page:
+        state = by_segment.get(street.segment_id)
+        rows.append(
             {
                 "segment_id": street.segment_id,
                 "street_name": street.street_name,
                 "highway_type": street.highway_type,
                 "length_miles": street.length_miles,
-                "status": status_by_segment.get(street.segment_id, "undriven"),
-                "geometry": street.geometry,
+                "status": state.status if state else "undriven",
+                **({"geometry": street.geometry} if include_geometry else {}),
             }
-            for street in streets
-        ],
-    }
-    view_id = await _save_view(view_payload)
-    structured = {
-        "view_id": view_id,
-        "view_expires_in_seconds": VIEW_TTL_SECONDS,
-        "feature_count": len(streets),
-        "intelligence": intelligence,
-    }
-    await _audit("render_every_street_explorer", started, result_count=len(streets))
+        )
+    await _audit("get_coverage_streets", started, result_count=len(rows))
     return _result(
-        f"The {area.display_name} explorer is ready.",
-        structured,
-        hidden={"view_id": view_id, "initial_view": view_payload},
+        f"Read {len(rows)} street segments.",
+        {
+            "area_id": area_id,
+            "area_name": area.display_name,
+            "area_version": area.area_version,
+            "bounding_box": area.bounding_box,
+            "streets": rows,
+            "next_offset": offset + limit if len(streets) > limit else None,
+        },
     )
 
 
@@ -928,47 +968,6 @@ async def prepare_every_street_action(
         "The action is prepared. Review it in the confirmation card; no data has changed.",
         {"prepared": True, "preview": preview},
         hidden={"action_token": token},
-    )
-
-
-@mcp.tool(
-    title="Load Every Street view data",
-    description="Load paginated model-hidden geometry for an Every Street widget.",
-    annotations=READ_ANNOTATIONS,
-    meta=_tool_meta(
-        visibility=["app"],
-        invoking="Loading map data…",
-        invoked="Map data ready",
-    ),
-    structured_output=False,
-)
-async def get_view_data(
-    view_id: str, offset: int = 0, limit: int = 500
-) -> CallToolResult:
-    started = await _start_tool("get_view_data")
-    redis = await get_shared_redis()
-    raw = await redis.get(f"mcp:view:{view_id}")
-    if not raw:
-        raise ValueError("This map view expired; ask ChatGPT to render it again")
-    payload = json.loads(raw)
-    features = payload.get("features") or []
-    offset = min(max(int(offset), 0), len(features))
-    limit = min(max(int(limit), 1), 1000)
-    page = features[offset : offset + limit]
-    structured = {
-        "view_id": view_id,
-        "offset": offset,
-        "returned": len(page),
-        "total": len(features),
-        "next_offset": offset + len(page)
-        if offset + len(page) < len(features)
-        else None,
-    }
-    await _audit("get_view_data", started, result_count=len(page))
-    return _result(
-        f"Loaded {len(page)} map features.",
-        structured,
-        hidden={"area": payload.get("area"), "features": page},
     )
 
 
@@ -1032,63 +1031,15 @@ def _widget_html(filename: str) -> str:
     return (Path(__file__).with_name(filename)).read_text(encoding="utf-8")
 
 
-_RESOURCE_META = {
-    "ui": {
-        "prefersBorder": True,
-        "domain": PUBLIC_APP_URL,
-        "csp": {
-            "connectDomains": [
-                PUBLIC_APP_URL,
-                "https://api.mapbox.com",
-                "https://events.mapbox.com",
-            ],
-            "resourceDomains": ["https://api.mapbox.com", "https://*.tiles.mapbox.com"],
-        },
-    },
-    "openai/widgetDescription": "Interactive Every Street driving and coverage visualization.",
-    "openai/widgetPrefersBorder": True,
-    "openai/widgetDomain": PUBLIC_APP_URL,
-    "openai/widgetCSP": {
-        "connect_domains": [
-            PUBLIC_APP_URL,
-            "https://api.mapbox.com",
-            "https://events.mapbox.com",
-        ],
-        "resource_domains": ["https://api.mapbox.com", "https://*.tiles.mapbox.com"],
-        "redirect_domains": [PUBLIC_APP_URL],
-    },
-}
-
-
-@mcp.resource(
-    EXPLORER_RESOURCE_URI,
-    name="Every Street Explorer",
-    description="Fullscreen coverage and historical-trip map explorer.",
-    mime_type="text/html+skybridge",
-    meta=_RESOURCE_META,
-)
-def explorer_resource() -> str:
-    return _widget_html("explorer.html")
-
-
-@mcp.resource(
-    LIVE_RESOURCE_URI,
-    name="Every Street Live Drive",
-    description="Compact live-drive status and route visualization.",
-    mime_type="text/html+skybridge",
-    meta=_RESOURCE_META,
-)
-def live_resource() -> str:
-    return _widget_html("live_drive.html")
-
-
 @mcp.resource(
     ACTION_RESOURCE_URI,
     name="Every Street Action Review",
     description="Review and explicitly commit a reversible Every Street action.",
     mime_type="text/html+skybridge",
     meta={
-        **_RESOURCE_META,
+        "ui": {"prefersBorder": True, "domain": PUBLIC_APP_URL},
+        "openai/widgetDomain": PUBLIC_APP_URL,
+        "openai/widgetPrefersBorder": True,
         "openai/widgetDescription": "Review a reversible Every Street action before applying it.",
     },
 )
