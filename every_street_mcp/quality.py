@@ -228,7 +228,6 @@ async def quality_report():
             data[k] = stamp(v)
     areas = await read_rows(
         CoverageArea,
-        Job,
         {},
         {
             "journal_built_at": 1,
