@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 from datetime import datetime
 from typing import Any
 
 from core.date_utils import parse_timestamp
-from core.spatial import GeometryService, sanitize_geojson_geometry
+from core.spatial import (
+    GeometryService,
+    coerce_coordinate_pair,
+    sanitize_geojson_geometry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +58,18 @@ def _decode_polyline5(encoded: str) -> list[list[float]]:
     return coords
 
 
+def _observation_metrics(entry, point, gps):
+    for field in ("speed", "heading", "elevation", "altitude"):
+        value = point.get(field)
+        if value is None:
+            value = gps.get(field)
+        if value is not None:
+            with contextlib.suppress(TypeError, ValueError, OverflowError):
+                number = float(value)
+                if math.isfinite(number):
+                    entry[field] = number
+
+
 def normalize_webhook_trip_data_points(
     data_points: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -79,9 +96,7 @@ def normalize_webhook_trip_data_points(
             "lat": pair[1],
             "lon": pair[0],
         }
-        if point.get("speed") is not None:
-            with contextlib.suppress(TypeError, ValueError):
-                entry["speed"] = float(point["speed"])
+        _observation_metrics(entry, point, gps)
         normalized.append(entry)
     return normalized
 
@@ -121,9 +136,7 @@ def normalize_existing_coordinates(
             "lat": lat,
             "lon": lon,
         }
-        if item.get("speed") is not None:
-            with contextlib.suppress(TypeError, ValueError):
-                entry["speed"] = float(item["speed"])
+        _observation_metrics(entry, item, {})
         normalized.append(entry)
 
     return normalized
@@ -211,6 +224,36 @@ def _normalize_rest_gps(value: Any) -> dict[str, Any] | None:
     return None
 
 
+def rest_observations(trip: dict[str, Any]) -> list[dict[str, Any]]:
+    """Only measured, timestamped records from this historical REST response."""
+    gps = trip.get("gps")
+    sources = [
+        trip.get("coordinates"),
+        trip.get("samples"),
+        trip.get("tripData"),
+        gps.get("coordinates") if isinstance(gps, dict) else gps,
+    ]
+    samples = {}
+    for source in sources:
+        if not isinstance(source, list):
+            continue
+        for point in source:
+            if not isinstance(point, dict):
+                continue
+            position = point.get("gps") or point
+            if not isinstance(position, dict):
+                continue
+            pair = coerce_coordinate_pair(position)
+            timestamp = parse_timestamp(point.get("timestamp"))
+            if pair is None or timestamp is None:
+                continue
+            entry = samples.setdefault(
+                timestamp, {"timestamp": timestamp, "lon": pair[0], "lat": pair[1]}
+            )
+            _observation_metrics(entry, point, position)
+    return [samples[key] for key in sorted(samples)]
+
+
 def normalize_rest_trip_payload(trip: dict[str, Any]) -> dict[str, Any]:
     """Normalize REST /v1/trips payload into canonical trip fields."""
     normalized = dict(trip)
@@ -249,7 +292,14 @@ def normalize_rest_trip_payload(trip: dict[str, Any]) -> dict[str, Any]:
             normalized["totalIdleDuration"] = float(normalized.get("totalIdleDuration"))
 
     gps = normalized.get("gps")
+    samples = rest_observations(trip)
+    for field in ("coordinates", "samples", "tripData"):
+        normalized.pop(field, None)
+    if samples:
+        normalized["coordinates"] = samples
     normalized["gps"] = _normalize_rest_gps(gps)
+    if not normalized["gps"] and samples:
+        normalized["gps"] = GeometryService.geometry_from_coordinate_dicts(samples)
 
     # Strip superseded keys to avoid propagating aliases.
     for key in (

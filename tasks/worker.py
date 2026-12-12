@@ -9,10 +9,12 @@ from typing import ClassVar
 from arq import cron, func
 
 from core.startup import initialize_shared_runtime, shutdown_shared_runtime
+from street_coverage.journal import drain_pending_journals
 from tasks.arq import get_redis_settings
 from tasks.coverage import sync_geo_coverage, update_coverage_for_new_trips
 from tasks.cron import (
     cron_auto_provision_map_data,
+    cron_build_recurring_routes,
     cron_monitor_map_data_jobs,
     cron_periodic_fetch_trips,
     cron_remap_unmatched_trips,
@@ -53,7 +55,6 @@ from tasks.street_coverage import (
 )
 from trips.services.completed_trip_sync import sync_completed_trip
 from trips.services.coverage_processing import drain_pending_coverage
-from street_coverage.journal import drain_pending_journals
 
 PERIODIC_FETCH_TIMEOUT_SECONDS = int(
     os.getenv("TRIP_FETCH_JOB_TIMEOUT_SECONDS", str(15 * 60)),
@@ -118,7 +119,7 @@ class WorkerSettings:
         update_coverage_for_new_trips,
         sync_geo_coverage,
         func(sync_mobility_profiles, timeout=MOBILITY_SYNC_TIMEOUT_SECONDS),
-        build_recurring_routes,
+        func(build_recurring_routes, timeout=30 * 60),
         func(generate_optimal_route, timeout=OPTIMAL_ROUTE_TIMEOUT_SECONDS),
         worker_heartbeat,
         func(purge_server_logs_before, timeout=LOG_PURGE_TIMEOUT_SECONDS),
@@ -140,6 +141,7 @@ class WorkerSettings:
             timeout=HISTORY_RETRY_TIMEOUT_SECONDS,
         ),
         cron(cron_validate_trips),
+        cron(cron_build_recurring_routes, second=35, timeout=30 * 60),
         cron(cron_remap_unmatched_trips),
         cron(cron_update_coverage_for_new_trips),
         cron(cron_sync_geo_coverage),

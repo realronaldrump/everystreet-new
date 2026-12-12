@@ -71,15 +71,13 @@ TASK_DEFINITIONS: dict[str, dict[str, object]] = {
     },
     "build_recurring_routes": {
         "display_name": "Build Recurring Routes",
-        "default_interval_minutes": 0,
+        "default_interval_minutes": 60,
+        "enabled_by_default": True,
         "dependencies": [],
         "description": (
-            "Derives recurring route templates by clustering stored trips with similar "
-            "start/end areas and path fingerprints. This does not call Bouncie; it "
-            "only uses locally stored trip data and assigns each trip a route template "
-            "id for browsing and analysis."
+            "Refreshes recurring route templates and trip assignments when historical "
+            "trip inputs change. Uses stored trips only."
         ),
-        "manual_only": True,
     },
     "update_coverage_for_new_trips": {
         "display_name": "Incremental Progress Updates",

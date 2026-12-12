@@ -45,6 +45,12 @@ async def test_mcp_catalog_is_anonymous_and_contains_expected_tools() -> None:
         "inspect_fuel_photos",
         "log_gas_fillup",
         "get_system_health",
+        "get_data_quality",
+        "get_visit_history",
+        "get_vehicle_history",
+        "query_driving_data",
+        "get_coverage_history",
+        "explore_geography",
         "get_coverage_streets",
         "prepare_every_street_action",
         "commit_every_street_action",
@@ -179,10 +185,10 @@ async def test_owner_status_reports_redacted_mcp_activity(mcp_db) -> None:
 async def trip_tools(monkeypatch):
     from unittest.mock import AsyncMock
 
-    from db.models import Trip
+    from db.models import Place, Trip, Vehicle
     from every_street_mcp import server
 
-    await init_mock_beanie(Trip, database_name="test_mcp_trip_reads")
+    await init_mock_beanie(Trip, Place, Vehicle, database_name="test_mcp_trip_reads")
     monkeypatch.setattr(server, "_start_tool", AsyncMock(return_value=0))
     monkeypatch.setattr(server, "_audit", AsyncMock())
     return Trip.get_pymongo_collection()

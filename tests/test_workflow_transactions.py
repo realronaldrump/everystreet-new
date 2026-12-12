@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -27,11 +27,11 @@ from routing.route_store import (
     get_generated_route,
 )
 from street_coverage import trip_credit
-from street_coverage.matching import MATCHING_VERSION
 from street_coverage.api.optimal_routes import (
     export_route_by_id,
     get_optimal_route_result,
 )
+from street_coverage.matching import MATCHING_VERSION
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -383,9 +383,11 @@ async def test_inventory_rebuild_publication_rolls_back_and_preserves_owner_deci
         area.id, trip_mode="matched", inventory_version=2
     )
     current = await CoverageArea.get(area.id)
-    assert current.area_version == 2 and current.driven_length_miles == 0
+    assert current.area_version == 2
+    assert current.driven_length_miles == 0
     state = await CoverageState.find_one({"segment_id": replacement_id})
-    assert state.manually_marked and state.status == "undriven"
+    assert state.manually_marked
+    assert state.status == "undriven"
     assert await CoverageState.find({"segment_id": segment_id}).count() == 0
     from street_coverage.maintenance import audit_area, backup_areas
 
@@ -512,3 +514,190 @@ async def test_replay_deletion_and_rebuilt_area_keep_routes_consistent(area_and_
     with pytest.raises(HTTPException) as exc:
         await get_generated_route(PydanticObjectId(second["route_id"]))
     assert exc.value.status_code == 409
+
+
+async def test_mcp_analytics_joins_quality_and_independent_traversals(
+    workflow_db, monkeypatch
+):
+    from db.models import (
+        CityBoundary,
+        CityVisitedCache,
+        GasFillup,
+        Place,
+        RecurringRoute,
+        Vehicle,
+    )
+    from every_street_mcp import server
+    from every_street_mcp.analysis import Query
+    from every_street_mcp.coverage import traversal_stats
+    from every_street_mcp.quality import quality_report
+    from every_street_mcp.regions import region_trips
+
+    monkeypatch.setattr(server, "_start_tool", AsyncMock(return_value=0))
+    monkeypatch.setattr(server, "_audit", AsyncMock())
+    car = await Vehicle(
+        imei="private-device", custom_name="Example", make="Nissan"
+    ).insert()
+    site = await Place(name="Studio").insert()
+    route = await RecurringRoute(
+        route_key="route",
+        route_signature="test",
+        auto_name="To work",
+        is_recurring=True,
+        trip_count=3,
+    ).insert()
+    await RecurringRoute(
+        route_key="retired", route_signature="old", is_active=False, is_recurring=True
+    ).insert()
+    active = (await server.analyze_recurring_routes(limit=1)).structuredContent
+    assert active["total"] == 1
+    assert active["routes"][0]["id"] == str(route.id)
+    assert (
+        await server.analyze_recurring_routes(include_inactive=True, limit=1)
+    ).structuredContent["next_offset"] == 1
+    when = datetime(2026, 1, 2, 6, 30, tzinfo=UTC)
+    track = {"type": "LineString", "coordinates": [[-100, 35], [-100.01, 35]]}
+    trip = await Trip(
+        transactionId="one",
+        imei=car.imei,
+        startTime=when,
+        endTime=when + timedelta(minutes=5),
+        destinationPlaceId=str(site.id),
+        gps=track,
+        distance=2,
+        recurringRouteId=route.id,
+        startOdometer=1100,
+        endOdometer=1102,
+    ).insert()
+    await Trip(
+        transactionId="two",
+        imei=car.imei,
+        startTime=when + timedelta(hours=8),
+        endTime=when + timedelta(hours=9),
+        startPlaceId=str(site.id),
+        distance=3,
+    ).insert()
+    await Trip(
+        transactionId="inactive",
+        imei=car.imei,
+        inactive=True,
+        startTime=when,
+        distance=4,
+    ).insert()
+    found = (
+        await server.find_trips(
+            start="2026-01-01",
+            end="2026-01-01",
+            destination="studio",
+            vehicle_id=str(car.id),
+        )
+    ).structuredContent
+    assert [r["destination_name"] for r in found["trips"]] == ["Studio"]
+    plan = Query.model_validate(
+        {
+            "joins": ["route", "destination", "vehicle"],
+            "group_by": ["route.display_name", "destination.name"],
+            "metrics": [{"op": "sum", "field": "distance_miles", "alias": "miles"}],
+        }
+    )
+    result = (
+        await server.query_driving_data(
+            "trips", plan, start="2026-01-01", end="2026-01-01"
+        )
+    ).structuredContent
+    assert result["rows"] == [
+        {"route.display_name": "To work", "destination.name": "Studio", "miles": 2}
+    ]
+    assert "private-device" not in str(result)
+    visit = (await server.get_visit_history(site_id=str(site.id))).structuredContent
+    assert visit["summary"]["paired_visits"] == 1
+    assert visit["rows"][0]["overnight"]
+    await GasFillup(
+        imei=car.imei,
+        fillup_time=when + timedelta(minutes=6),
+        odometer=1002,
+        odometer_source="manual",
+    ).insert()
+    odometer = (
+        await server.get_vehicle_history(
+            view="odometer", vehicle_id=str(car.id), at="2026-01-02T06:36:00Z"
+        )
+    ).structuredContent
+    assert odometer["estimate"]["estimated_miles"] == 1002
+    area = await CoverageArea(display_name="Area").insert()
+    await CoverageDriveEvent(
+        area_id=area.id,
+        area_version=1,
+        trip_id=trip.id,
+        driven_at=when,
+        segment_ids=["s", "t"],
+        segment_intervals={"s": [[0, 1]], "t": [[0, 0.5]]},
+    ).insert()
+    stats = await traversal_stats(area.id, 1, ["s"])
+    assert list(stats) == ["s"]
+    assert stats["s"]["trip_count"] == 1
+    report = await quality_report()
+    assert not report["ok"]
+    assert report["data"]["unassigned_since_last_assignment"] == 1
+    assert report["data"]["trips"] == 2
+    assert report["data"]["with_samples"] == 0
+    polygon = {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [-100.2, 34.8],
+                [-99.8, 34.8],
+                [-99.8, 35.2],
+                [-100.2, 35.2],
+                [-100.2, 34.8],
+            ]
+        ],
+    }
+    await CityBoundary(
+        id="town", name="Town", state_fips="40", geometry=polygon
+    ).insert()
+    await CityVisitedCache(cities={"town": {"tripCount": 1, "miles": 0.56}}).insert()
+    areas = (
+        await server.explore_geography(
+            "city", sort="nearest", longitude=-100, latitude=35
+        )
+    ).structuredContent
+    assert areas["rows"][0]["visit_count"] == 1
+    inside = await region_trips(polygon)
+    assert len(inside) == 1
+    assert inside[0]["trip_id"] == str(trip.id)
+    assert inside[0]["miles"] > 0
+
+
+async def test_mcp_area_history_replays_published_partial_credit(
+    area_and_trip, monkeypatch
+):
+    from every_street_mcp import server
+    from street_coverage.journal import rebuild_journal_rollup
+
+    area, trip, sid = area_and_trip
+    monkeypatch.setattr(server, "_start_tool", AsyncMock(return_value=0))
+    monkeypatch.setattr(server, "_audit", AsyncMock())
+    await trip_credit.credit_trip_area(
+        trip.model_dump(),
+        trip.id,
+        area.id,
+        {sid: {"intervals": [[0, 0.5]], "max_offset_meters": 0}},
+        "regular",
+    )
+    await rebuild_journal_rollup(area.id)
+    result = (
+        await server.get_coverage_history(
+            str(area.id), start="2026-09-01", end="2026-09-01"
+        )
+    ).structuredContent
+    assert result["before"]["percentage"] == 0
+    assert result["after"]["percentage"] == pytest.approx(50)
+    assert result["new_miles"] == pytest.approx(0.5)
+    assert result["rows"][0]["trip_id"] == str(trip.id)
+    assert result["rows"][0]["new_segment_ids"] == [sid]
+    result = (
+        await server.query_driving_data("segments", area_id=str(area.id))
+    ).structuredContent
+    assert result["rows"][0]["trip_count"] == 1
+    assert result["rows"][0]["first_traversal"] == result["rows"][0]["last_traversal"]

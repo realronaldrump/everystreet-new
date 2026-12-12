@@ -20,6 +20,7 @@ class TripStatusProjection(BaseModel):
     destination: Any | None = None
     startTimeZone: str | None = None
     endTimeZone: str | None = None
+    coordinates: list[dict[str, Any]] | None = None
     coverage_emitted_at: datetime | None = None
     coverage_status: str = "not_requested"
 

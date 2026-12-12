@@ -157,7 +157,13 @@ def dedupe_trips_by_transaction_id(trips: list[dict[str, Any]]) -> list[dict[str
         if not isinstance(trip, dict):
             continue
         tx = str(trip.get("transactionId") or "").strip()
-        if not tx or tx in by_id:
+        if not tx:
+            continue
+        if tx in by_id:
+            if trip.get("coordinates"):
+                by_id[tx]["coordinates"] = TripPipeline._merge_coordinates(
+                    by_id[tx].get("coordinates"), trip["coordinates"]
+                )
             continue
         by_id[tx] = trip
     return list(by_id.values())
@@ -986,6 +992,13 @@ async def process_bouncie_trips(
                 or (do_map_match and not has_match)
                 or needs_geocode_repair
                 or needs_timezone_repair
+                or (
+                    bool(trip.get("coordinates"))
+                    and TripPipeline._merge_coordinates(
+                        existing.coordinates, trip["coordinates"]
+                    )
+                    != existing.coordinates
+                )
                 or (
                     do_coverage
                     and existing.coverage_emitted_at is None

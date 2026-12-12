@@ -8,6 +8,7 @@ from tasks.maintenance import remap_unmatched_trips, validate_trips
 from tasks.map_data import auto_provision_check, monitor_map_services
 from tasks.mobility import sync_mobility_profiles
 from tasks.ops import run_task_if_due
+from tasks.recurring_routes import refresh_recurring_routes
 
 
 async def cron_periodic_fetch_trips(ctx: dict) -> dict | None:
@@ -15,6 +16,12 @@ async def cron_periodic_fetch_trips(ctx: dict) -> dict | None:
         ctx,
         "periodic_fetch_trips",
         lambda: periodic_fetch_trips(ctx, trigger_source="scheduled"),
+    )
+
+
+async def cron_build_recurring_routes(ctx: dict) -> dict | None:
+    return await run_task_if_due(
+        ctx, "build_recurring_routes", lambda: refresh_recurring_routes(ctx)
     )
 
 

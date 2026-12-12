@@ -5,6 +5,8 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from core.redis import get_shared_redis
+from db.models import TaskHistory, Trip
 from recurring_routes.models import BuildRecurringRoutesRequest
 from recurring_routes.services.builder import RecurringRoutesBuilder
 from tasks.ops import run_task_with_history
@@ -27,9 +29,54 @@ async def build_recurring_routes(
     request = BuildRecurringRoutesRequest(**(build_request or {}))
     builder = RecurringRoutesBuilder()
 
-    return await run_task_with_history(
-        ctx,
-        "build_recurring_routes",
-        lambda: builder.run(job_id, request),
-        manual_run=manual_run,
+    redis = await get_shared_redis()
+    lock = redis.lock("locks:recurring_routes", timeout=31 * 60)
+    if not await lock.acquire(blocking=False):
+        return {"status": "skipped", "reason": "build_in_progress"}
+    try:
+        return await run_task_with_history(
+            ctx,
+            "build_recurring_routes",
+            lambda: builder.run(job_id, request),
+            manual_run=manual_run,
+        )
+    finally:
+        await lock.release()
+
+
+async def refresh_recurring_routes(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Use the start of a completed build so imports during it stay eligible."""
+    previous = await TaskHistory.get_pymongo_collection().find_one(
+        {
+            "task_id": "build_recurring_routes",
+            "status": "COMPLETED",
+            "result.status": "success",
+            "start_time": {"$type": "date"},
+        },
+        {"start_time": 1},
+        sort=[("timestamp", -1)],
     )
+    if previous:
+        changed = await Trip.get_pymongo_collection().find_one(
+            {
+                "source": "bouncie",
+                "$or": [
+                    {field: {"$gte": previous["start_time"]}}
+                    for field in (
+                        "saved_at",
+                        "matched_at",
+                        "geocoded_at",
+                        "inactive_at",
+                        "startTime",
+                    )
+                ],
+            },
+            {"_id": 1},
+        )
+        if not changed:
+
+            async def unchanged():
+                return {"status": "unchanged"}
+
+            return await run_task_with_history(ctx, "build_recurring_routes", unchanged)
+    return await build_recurring_routes(ctx)

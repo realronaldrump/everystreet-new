@@ -15,7 +15,11 @@ from core.date_utils import parse_timestamp
 from core.job_serialization import serialize_job_payload
 from core.jobs import resolve_job_reference
 from core.serialization import serialize_datetime
-from core.spatial import coerce_coordinate_pair, validate_and_fix_geometry
+from core.spatial import (
+    coerce_coordinate_pair,
+    geodesic_length_meters,
+    validate_and_fix_geometry,
+)
 from core.trip_query_spec import apply_trip_record_filters
 from core.trip_source_policy import enforce_bouncie_source
 from county.services.county_data_service import get_county_topology_document
@@ -81,6 +85,35 @@ def _record_visit(
         visit_map[key]["lastVisit"] = visit_time
 
 
+def miles_inside(geometry, boundary) -> float:
+    """Measure clipped path length, preserving repeated travel over the same edge."""
+    if geometry.geom_type == "Point":
+        return 0.0
+    if boundary.covers(geometry):
+        return geodesic_length_meters(geometry) / 1609.344
+    if geometry.geom_type == "MultiLineString":
+        return sum(miles_inside(line, boundary) for line in geometry.geoms)
+    if geometry.is_simple:
+        clipped = geometry.intersection(boundary)
+        if clipped.geom_type == "GeometryCollection":
+            return (
+                sum(geodesic_length_meters(part) for part in clipped.geoms) / 1609.344
+            )
+        return geodesic_length_meters(clipped) / 1609.344
+    import numpy as np
+    import shapely
+
+    coords = np.asarray(geometry.coords)
+    edges = shapely.linestrings(np.stack((coords[:-1], coords[1:]), axis=1))
+    return (
+        sum(
+            geodesic_length_meters(piece)
+            for piece in shapely.intersection(edges, boundary)
+        )
+        / 1609.344
+    )
+
+
 def _record_boundary_visits(
     *,
     trip_geometry: Any,
@@ -90,6 +123,7 @@ def _record_boundary_visits(
     boundary_ids: list[str],
     visit_map: dict[str, dict[str, datetime | None]],
     visit_time: datetime | None,
+    metrics: dict[str, dict[str, float]] | None = None,
 ) -> None:
     """Record every boundary intersected by any supported trip geometry."""
     if boundary_tree is None:
@@ -101,7 +135,12 @@ def _record_boundary_visits(
         trip_geometry,
     ):
         if boundary_shapes[idx].intersects(trip_geometry):
-            _record_visit(visit_map, boundary_ids[idx], visit_time)
+            key = boundary_ids[idx]
+            _record_visit(visit_map, key, visit_time)
+            if metrics is not None:
+                totals = metrics.setdefault(key, {"tripCount": 0, "miles": 0.0})
+                totals["tripCount"] += 1
+                totals["miles"] += miles_inside(trip_geometry, boundary_shapes[idx])
 
 
 def _extract_stop_points(
@@ -564,6 +603,8 @@ async def calculate_geo_coverage_task(
             job.metadata = metadata
             await job.save()
 
+        county_metrics = {}
+        city_metrics = {}
         county_visits: dict[str, dict[str, datetime | None]] = {}
         county_stops: dict[str, dict[str, datetime | None]] = {}
         city_visits: dict[str, dict[str, datetime | None]] = {}
@@ -619,6 +660,7 @@ async def calculate_geo_coverage_task(
                     boundary_shapes=county_shapes,
                     boundary_ids=county_fips,
                     visit_map=county_visits,
+                    metrics=county_metrics,
                     visit_time=trip_time,
                 )
                 _record_boundary_visits(
@@ -628,6 +670,7 @@ async def calculate_geo_coverage_task(
                     boundary_shapes=city_shapes,
                     boundary_ids=city_ids,
                     visit_map=city_visits,
+                    metrics=city_metrics,
                     visit_time=trip_time,
                 )
 
@@ -730,6 +773,12 @@ async def calculate_geo_coverage_task(
         stops_serializable = _serialize_stop_map(county_stops)
         cities_serializable = _serialize_visit_map(city_visits)
         city_stops_serializable = _serialize_stop_map(city_stops)
+        for visits, metrics in (
+            (counties_serializable, county_metrics),
+            (cities_serializable, city_metrics),
+        ):
+            for key, record in visits.items():
+                record.update(metrics[key])
 
         county_state_rollups = {
             state_fips: {

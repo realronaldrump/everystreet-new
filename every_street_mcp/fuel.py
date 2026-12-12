@@ -16,6 +16,8 @@ from db.models import AppSettings, GasFillup, Vehicle
 from gas.services.fillup_service import FillupService
 from gas.services.vehicle_service import VehicleService
 
+from .windows import DEFAULT_ZONE
+
 TimeSource = Literal["photo_metadata", "receipt", "user"]
 
 
@@ -138,6 +140,9 @@ def public_fillup(fillup: GasFillup) -> dict[str, Any]:
         "missed_previous": fillup.missed_previous,
         "mpg": fillup.calculated_mpg,
         "time_source": fillup.fillup_time_source,
+        "odometer_source": fillup.odometer_source,
+        "odometer_is_estimated": fillup.odometer_is_estimated,
+        "miles_since_last_fillup": fillup.miles_since_last_fillup,
     }
 
 
@@ -150,6 +155,8 @@ async def fuel_logging_context() -> dict[str, Any]:
         "units": {"volume": "US gallons", "distance": "miles", "currency": "USD"},
         "default_is_full_tank": True,
         "account_timezone": settings.user_timezone if settings else None,
+        "query_timezone": DEFAULT_ZONE,
+        "timezone_note": "Calendar searches default to Denver. Use the actual local offset for photo and receipt times.",
         "as_of": datetime.now(UTC).isoformat(),
         "recent_fillups": [public_fillup(fillup) for fillup in recent],
         "instructions": (

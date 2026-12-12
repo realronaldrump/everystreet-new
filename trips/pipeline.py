@@ -624,7 +624,7 @@ class TripPipeline:
                         coord["timestamp"] = parsed
                         ts = parsed
                 key = ts.isoformat() if isinstance(ts, datetime) else str(ts)
-                coords_map[key] = coord
+                coords_map[key] = {**coords_map.get(key, {}), **coord}
 
         if not coords_map:
             return existing

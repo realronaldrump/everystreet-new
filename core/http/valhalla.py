@@ -199,13 +199,31 @@ class ValhallaClient:
     def _normalize_route_response(data: dict[str, Any]) -> dict[str, Any]:
         trip = data.get("trip") or {}
         legs = trip.get("legs") or []
-        summary = legs[0].get("summary") if legs else {}
-        coords = ValhallaClient._extract_shape_coordinates(data)
+        # Each break produces a leg. Summing just the first leg understates
+        # multi-stop routes and discards return travel on dead ends.
+        summary = trip.get("summary") or {}
+        coords = []
+        for leg in legs:
+            part = ValhallaClient._coerce_shape_coordinates(
+                leg.get("shape"),
+                shape_format=leg.get("shape_format") or trip.get("shape_format"),
+            )
+            if not part:
+                coords = []
+                break
+            coords.extend(part[1:] if coords and coords[-1] == part[0] else part)
+        if not coords and (len(legs) <= 1 or trip.get("shape")):
+            coords = ValhallaClient._extract_shape_coordinates(data)
         geometry = {"type": "LineString", "coordinates": coords} if coords else None
-        distance_km = summary.get("length", 0) if summary else 0
+        distance_km = summary.get(
+            "length", sum((leg.get("summary") or {}).get("length", 0) for leg in legs)
+        )
+        duration = summary.get(
+            "time", sum((leg.get("summary") or {}).get("time", 0) for leg in legs)
+        )
         return {
             "geometry": geometry,
-            "duration_seconds": summary.get("time", 0) if summary else 0,
+            "duration_seconds": duration,
             "distance_meters": distance_km * 1000,
             "raw": data,
         }

@@ -49,12 +49,24 @@ SUMMARY_FIELDS = {
     "maximum_speed_mph": "maxSpeed",
     "fuel_gallons": "fuelConsumed",
     "idle_seconds": "totalIdleDuration",
-    "destination_name": "destinationPlaceName",
+    "start_place_id": "startPlaceId",
+    "destination_place_id": "destinationPlaceId",
     "validation_status": "validation_status",
     "source": "source",
 }
 SUMMARY_PROJECTION = dict.fromkeys(
-    [*SUMMARY_FIELDS.values(), "startTime", "endTime", "recurringRouteId"], 1
+    [
+        *SUMMARY_FIELDS.values(),
+        "startTime",
+        "endTime",
+        "recurringRouteId",
+        "imei",
+        "startPlaceName",
+        "destinationPlaceName",
+        "startLocation",
+        "destination",
+    ],
+    1,
 )
 DETAIL_FIELDS = {
     "status": "status",
@@ -91,11 +103,38 @@ def _timestamp(value: Any) -> str | None:
     return serialize_utc_datetime(parse_timestamp(value)) if value else None
 
 
-def trip_summary(row: dict[str, Any]) -> dict[str, Any]:
+def endpoint_label(row, names, *, start=False):
+    prefix = "start" if start else "destination"
+    location = row.get("startLocation" if start else "destination")
+    candidates = [
+        names.get(str(row.get(prefix + "PlaceId"))),
+        row.get(prefix + "PlaceName"),
+    ]
+    if isinstance(location, dict):
+        candidates.extend(
+            location.get(field)
+            for field in ("name", "formatted_address", "formattedAddress", "address")
+        )
+    else:
+        candidates.append(location)
+    return next(
+        (
+            s.strip()
+            for s in candidates
+            if isinstance(s, str) and s.strip().casefold() not in {"", "n/a", "unknown"}
+        ),
+        None,
+    )
+
+
+def trip_summary(row: dict[str, Any], names=None, vehicles=None) -> dict[str, Any]:
     route_id = row.get("recurringRouteId")
     return {
         **{label: row.get(field) for label, field in SUMMARY_FIELDS.items()},
         "id": str(row["_id"]),
+        "vehicle_id": (vehicles or {}).get(row.get("imei")),
+        "origin_name": endpoint_label(row, names or {}, start=True),
+        "destination_name": endpoint_label(row, names or {}),
         **(
             {"distance_to_query_meters": row["distance_to_query_meters"]}
             if "distance_to_query_meters" in row
@@ -138,6 +177,16 @@ def trip_sample(point: dict[str, Any]) -> dict[str, Any]:
         "longitude": pair[0] if pair else None,
         "timestamp": _timestamp(point.get("timestamp")),
         "speed_mph": point.get("speed"),
+        **(
+            {"heading_degrees": point["heading"]}
+            if point.get("heading") is not None
+            else {}
+        ),
+        **{
+            key: point[key]
+            for key in ("elevation", "altitude")
+            if point.get(key) is not None
+        },
     }
 
 
@@ -186,7 +235,9 @@ def _geometry_page(
     }
 
 
-def trip_details(row: dict, source: TrackSource, offset: int, limit: int) -> dict:
+def trip_details(
+    row: dict, source: TrackSource, offset: int, limit: int, names=None, vehicles=None
+) -> dict:
     samples = row.get("coordinates") or []
     geometry = {
         name: _geometry(row.get(field))
@@ -214,11 +265,31 @@ def trip_details(row: dict, source: TrackSource, offset: int, limit: int) -> dic
     )
     return {
         "trip": {
-            **trip_summary(row),
+            **trip_summary(row, names, vehicles),
             **{label: row.get(field) for label, field in DETAIL_FIELDS.items()},
             "duration_seconds": TripSerializer.calculate_duration_seconds(row),
             "start_point": {"type": "Point", "coordinates": start} if start else None,
             "end_point": {"type": "Point", "coordinates": end} if end else None,
+        },
+        "observations": {
+            "available": bool(samples),
+            "source": "stored measurements"
+            if samples
+            else "no timestamped observations stored",
+            "fields": sorted(
+                {
+                    key
+                    for point in samples
+                    for key in (
+                        "timestamp",
+                        "speed",
+                        "heading",
+                        "elevation",
+                        "altitude",
+                    )
+                    if point.get(key) is not None
+                }
+            ),
         },
         "point_counts": {
             **{name: sum(map(len, lines)) for name, lines in parts.items()},

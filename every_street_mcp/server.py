@@ -7,7 +7,7 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -37,9 +37,16 @@ from recurring_routes.services.service import serialize_route_summary
 from street_coverage.intelligence import CoverageIntelligenceService
 from tracking.services.tracking_service import TrackingService
 
+from .analysis import Dataset, Query, query_data
+from .coverage import NO_TRAVERSALS, history, traversal_stats
 from .fuel import FuelFillupInput, fuel_logging_context, save_fuel_fillup
+from .missions import missions
 from .photo_metadata import FuelPhoto, inspect_photos
+from .quality import quality_report
+from .records import place_names, vehicle_ids, vehicle_key
+from .regions import explore
 from .security import ExactMcpPathAdapter, OpenAIMtlsProxyGuard
+from .stops import visits
 from .trip_data import (
     DETAIL_PROJECTION,
     SUMMARY_PROJECTION,
@@ -50,15 +57,24 @@ from .trip_data import (
     trip_sample,
     trip_summary,
 )
+from .vehicles import vehicle_history
+from .windows import (
+    DEFAULT_ZONE,
+    boundary,
+    bounds,
+    date_query as _date_query,
+    window_info,
+    zone,
+)
 
 SERVER_NAME = "every-street-intelligence"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "2.0.0"
 PUBLIC_APP_URL = "https://www.everystreet.me"
 ACTION_RESOURCE_URI = "ui://every-street/action-review-v1.html"
 ACTION_MAX_AGE_SECONDS = 10 * 60
 AUDIT_TTL_DAYS = 30
-TOOL_COUNT = 19
-MODEL_TOOL_COUNT = 18
+TOOL_COUNT = 25
+MODEL_TOOL_COUNT = 24
 
 NOAUTH = [{"type": "noauth"}]
 READ_ANNOTATIONS = ToolAnnotations(
@@ -79,7 +95,11 @@ mcp = FastMCP(
     instructions=(
         "Every Street contains one owner's historical driving, live Redis trip state, "
         "street coverage, places, recurring routes, and vehicle economics. Use read "
-        "tools before preparing an action. Find historical trip IDs with find_trips. "
+        "tools before preparing an action. Calendar dates are inclusive in America/Denver by default, "
+        "explicit timestamp ends are exclusive. Use get_data_quality before assuming data is complete. "
+        "Use query_driving_data for grouped questions and joins, get_visit_history for parking, "
+        "get_coverage_history for area changes and get_vehicle_history for calibration. "
+        "Find historical trip IDs with find_trips. "
         "Use get_trip_details for exact endpoints and ordered GPS pages. Follow "
         "track.next_offset using the same trip_id and track_source. Report per-point times "
         "and speeds only when stored in samples. Never imply that a live trip is historical "
@@ -142,52 +162,6 @@ def _json_default(value: Any) -> Any:
     if hasattr(value, "model_dump"):
         return value.model_dump(mode="json")
     return str(value)
-
-
-def _date_query(
-    preset: Literal[
-        "last_7_days",
-        "last_30_days",
-        "last_90_days",
-        "year_to_date",
-        "all_time",
-        "custom",
-    ],
-    start: datetime | None,
-    end: datetime | None,
-) -> tuple[dict[str, Any], datetime | None, datetime | None]:
-    now = datetime.now(UTC)
-    if preset == "custom":
-        if start is None or end is None or start >= end:
-            raise ValueError("Custom windows require start < end")
-        start_at = start.astimezone(UTC)
-        end_at = end.astimezone(UTC)
-    elif preset == "all_time":
-        start_at = None
-        end_at = None
-    elif preset == "year_to_date":
-        start_at = datetime(now.year, 1, 1, tzinfo=UTC)
-        end_at = now
-    else:
-        days = {
-            "last_7_days": 7,
-            "last_30_days": 30,
-            "last_90_days": 90,
-        }[preset]
-        start_at = now - timedelta(days=days)
-        end_at = now
-    query: dict[str, Any] = {
-        "source": "bouncie",
-        "inactive": {"$ne": True},
-        "invalid": {"$ne": True},
-    }
-    if start_at or end_at:
-        query["startTime"] = {}
-        if start_at:
-            query["startTime"]["$gte"] = start_at
-        if end_at:
-            query["startTime"]["$lt"] = end_at
-    return query, start_at, end_at
 
 
 async def _audit(
@@ -254,14 +228,8 @@ def _parse_target_date(value: Any) -> datetime | None:
     if value in {None, ""}:
         return None
     raw = str(value).strip()
-    if len(raw) == 10:
-        return datetime.combine(
-            date.fromisoformat(raw), datetime.max.time(), tzinfo=UTC
-        )
-    parsed = datetime.fromisoformat(raw)
-    return (
-        parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-    )
+    instant = boundary(raw, DEFAULT_ZONE, end=True)
+    return instant - timedelta(microseconds=1) if len(raw) == 10 else instant
 
 
 async def _validate_action_arguments(
@@ -341,7 +309,7 @@ async def get_every_street_snapshot() -> CallToolResult:
     ).count()
     place_count = await Place.find_all().count()
     recurring_count = await RecurringRoute.find(
-        {"is_recurring": True, "is_hidden": {"$ne": True}},
+        {"is_recurring": True, "is_active": True, "is_hidden": {"$ne": True}},
     ).count()
     live = await TrackingService.get_active_trip()
     structured = {
@@ -372,7 +340,7 @@ async def get_every_street_snapshot() -> CallToolResult:
 
 @mcp.tool(
     title="Analyze driving history",
-    description="Analyze driving totals and time patterns for a standard or custom date window.",
+    description="Analyze driving totals and time patterns for a vehicle and window. Date-only start and end include both local days (Denver default). ISO timestamp ends are exclusive. Get vehicle IDs from get_vehicle_history.",
     annotations=READ_ANNOTATIONS,
     meta=_tool_meta(invoking="Analyzing driving…", invoked="Driving analysis ready"),
     structured_output=False,
@@ -386,11 +354,15 @@ async def analyze_driving_history(
         "all_time",
         "custom",
     ] = "last_30_days",
-    start: datetime | None = None,
-    end: datetime | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    timezone: str = DEFAULT_ZONE,
+    vehicle_id: str | None = None,
 ) -> CallToolResult:
     started = await _start_tool("analyze_driving_history", limit=10)
-    query, start_at, end_at = _date_query(preset, start, end)
+    query, start_at, end_at = _date_query(preset, start, end, timezone)
+    if vehicle_id is not None:
+        query["imei"] = await vehicle_key(vehicle_id)
     insights = await DashboardService.get_driving_insights(
         query,
         include_movement=False,
@@ -398,20 +370,21 @@ async def analyze_driving_history(
     patterns = await TripAnalyticsService.get_trip_analytics(query)
     structured = {
         "window": {
-            "preset": preset,
-            "start": _json_default(start_at) if start_at else None,
-            "end": _json_default(end_at) if end_at else None,
+            "preset": "custom" if start or end else preset,
+            **window_info(start_at, end_at, timezone),
         },
         "insights": insights,
         "patterns": patterns,
     }
     await _audit("analyze_driving_history", started)
-    return _result(f"Driving analysis for {preset} is ready.", structured)
+    return _result(
+        f"Driving analysis for {structured['window']['preset']} is ready.", structured
+    )
 
 
 @mcp.tool(
     title="Find historical trips",
-    description="Find historical trips by date, origin or destination name/address, recurring route ID, or proximity to a GPS coordinate along the route, at departure, or at arrival. Results are newest first, or nearest first with near. Follow next_offset with the same filters. Use a returned ID with get_trip_details for exact coordinates and telemetry.",
+    description="Find historical trips by vehicle_id and date (both dates inclusive in Denver by default, timestamp end exclusive), origin or destination name/address, recurring route ID, or proximity to a GPS coordinate along the route, at departure, or at arrival. Results are newest first, or nearest first with near. Follow next_offset with the same filters. Use a returned ID with get_trip_details for exact coordinates and telemetry.",
     annotations=READ_ANNOTATIONS,
     meta=_tool_meta(invoking="Finding trips…", invoked="Trips found"),
     structured_output=False,
@@ -425,31 +398,63 @@ async def find_trips(
         "all_time",
         "custom",
     ] = "last_30_days",
-    start: datetime | None = None,
-    end: datetime | None = None,
+    start: str | None = None,
+    end: str | None = None,
     destination: str | None = None,
     limit: int = 20,
     offset: int = 0,
     origin: str | None = None,
     recurring_route_id: str | None = None,
     near: TripProximity | None = None,
+    timezone: str = DEFAULT_ZONE,
+    vehicle_id: str | None = None,
 ) -> CallToolResult:
     started = await _start_tool("find_trips")
-    query, start_at, end_at = _date_query(preset, start, end)
+    query, start_at, end_at = _date_query(preset, start, end, timezone)
+    if vehicle_id is not None:
+        query["imei"] = await vehicle_key(vehicle_id)
+    names = await place_names()
+    vehicles = await vehicle_ids()
     filters = []
-    for term, fields in (
+    for term, id_field, fields in (
         (
             origin,
-            ("startPlaceName", "startLocation.formatted_address", "startLocation"),
+            "startPlaceId",
+            (
+                "startPlaceName",
+                "startLocation.name",
+                "startLocation.address",
+                "startLocation.formatted_address",
+                "startLocation.formattedAddress",
+                "startLocation",
+            ),
         ),
         (
             destination,
-            ("destinationPlaceName", "destination.formatted_address", "destination"),
+            "destinationPlaceId",
+            (
+                "destinationPlaceName",
+                "destination.name",
+                "destination.address",
+                "destination.formatted_address",
+                "destination.formattedAddress",
+                "destination",
+            ),
         ),
     ):
         if term and term.strip():
             pattern = {"$regex": re.escape(term.strip()), "$options": "i"}
-            filters.append({"$or": [{field: pattern} for field in fields]})
+            matching_ids = [
+                pid
+                for pid, name in names.items()
+                if term.strip().casefold() in (name or "").casefold()
+            ]
+            filters.append(
+                {
+                    "$or": [{field: pattern} for field in fields]
+                    + [{id_field: {"$in": matching_ids}}]
+                }
+            )
     if filters:
         query["$and"] = filters
     if recurring_route_id:
@@ -479,11 +484,10 @@ async def find_trips(
     trips = rows[:limit]
     structured = {
         "window": {
-            "preset": preset,
-            "start": _json_default(start_at) if start_at else None,
-            "end": _json_default(end_at) if end_at else None,
+            "preset": "custom" if start or end else preset,
+            **window_info(start_at, end_at, timezone),
         },
-        "trips": [trip_summary(trip) for trip in trips],
+        "trips": [trip_summary(trip, names, vehicles) for trip in trips],
         "offset": offset,
         "has_more": len(rows) > limit,
         "next_offset": offset + limit if len(rows) > limit else None,
@@ -519,7 +523,9 @@ async def get_trip_details(
         row = await collection.find_one({"transactionId": trip_id}, DETAIL_PROJECTION)
     if row is None:
         raise ValueError("Historical trip not found")
-    details = trip_details(row, track_source, offset, limit)
+    details = trip_details(
+        row, track_source, offset, limit, await place_names(), await vehicle_ids()
+    )
     await _audit("get_trip_details", started, result_count=1)
     return _result(
         f"Historical trip details and {details['track']['returned']} of "
@@ -573,7 +579,7 @@ async def analyze_places(
 
 @mcp.tool(
     title="Analyze recurring routes",
-    description="Summarize recurring route frequency, distance, duration, fuel, and cost.",
+    description="Page active recurring routes by frequency. Includes durations, fuel and costs. Use include_inactive for retired templates and next_offset with identical filters.",
     annotations=READ_ANNOTATIONS,
     meta=_tool_meta(invoking="Analyzing recurring routes…", invoked="Routes ready"),
     structured_output=False,
@@ -581,22 +587,40 @@ async def analyze_places(
 async def analyze_recurring_routes(
     include_hidden: bool = False,
     limit: int = 30,
+    offset: int = 0,
+    include_inactive: bool = False,
 ) -> CallToolResult:
-    started = await _start_tool("analyze_recurring_routes", limit=10)
+    started = await _start_tool("analyze_recurring_routes", limit=40)
     query: dict[str, Any] = {"is_recurring": True}
     if not include_hidden:
         query["is_hidden"] = {"$ne": True}
+    if not include_inactive:
+        query["is_active"] = True
+    if offset < 0 or not 1 <= limit <= 50:
+        raise ValueError("Use a nonnegative offset and limit of 1 to 50")
+    total = await RecurringRoute.find(query).count()
     routes = (
         await RecurringRoute.find(query)
-        .sort(-RecurringRoute.trip_count)
-        .limit(
-            min(max(limit, 1), 50),
-        )
+        .sort([("trip_count", -1), ("_id", 1)])
+        .skip(offset)
+        .limit(limit)
         .to_list()
     )
-    rows = [serialize_route_summary(route) for route in routes]
+    rows = []
+    for route in routes:
+        row = serialize_route_summary(route)
+        row.pop("preview_svg_path", None)
+        rows.append({**row, "is_active": route.is_active})
     await _audit("analyze_recurring_routes", started, result_count=len(rows))
-    return _result(f"Analyzed {len(rows)} recurring routes.", {"routes": rows})
+    return _result(
+        f"Read {len(rows)} of {total} recurring routes.",
+        {
+            "routes": rows,
+            "offset": offset,
+            "total": total,
+            "next_offset": offset + limit if offset + limit < total else None,
+        },
+    )
 
 
 @mcp.tool(
@@ -655,10 +679,13 @@ async def list_coverage_areas() -> CallToolResult:
     meta=_tool_meta(invoking="Forecasting coverage…", invoked="Forecast ready"),
     structured_output=False,
 )
-async def get_coverage_intelligence(area_id: str) -> CallToolResult:
+async def get_coverage_intelligence(
+    area_id: str, timezone: str = DEFAULT_ZONE
+) -> CallToolResult:
     started = await _start_tool("get_coverage_intelligence", limit=10)
     intelligence = await CoverageIntelligenceService.get_intelligence(
         PydanticObjectId(area_id),
+        timezone=zone(timezone).key,
     )
     await _audit("get_coverage_intelligence", started, result_count=1)
     return _result(
@@ -669,7 +696,7 @@ async def get_coverage_intelligence(area_id: str) -> CallToolResult:
 
 @mcp.tool(
     title="Recommend coverage missions",
-    description="Recommend up to five efficient, bounded missions for undriven streets from a supplied or area-center start.",
+    description="Plan up to five navigable Valhalla car routes maximizing predicted new miles. Supply start and optional end coordinates (defaults to round trip), preferred_minutes total cap and max_additional_minutes above the direct drive. Repeat with route_index for paged directions and geometry. Estimates only.",
     annotations=READ_ANNOTATIONS,
     meta=_tool_meta(invoking="Planning coverage missions…", invoked="Missions ready"),
     structured_output=False,
@@ -679,14 +706,25 @@ async def recommend_coverage_missions(
     preferred_minutes: int = 90,
     start_lat: float | None = None,
     start_lon: float | None = None,
+    end_lat: float | None = None,
+    end_lon: float | None = None,
+    max_additional_minutes: float | None = None,
+    route_index: int | None = None,
+    offset: int = 0,
+    limit: int = 100,
 ) -> CallToolResult:
     started = await _start_tool("recommend_coverage_missions", limit=10)
-    recommendations = await CoverageIntelligenceService.recommend_missions(
-        PydanticObjectId(area_id),
-        preferred_minutes=preferred_minutes,
-        start_lat=start_lat,
-        start_lon=start_lon,
-        limit=5,
+    recommendations = await missions(
+        area_id,
+        preferred_minutes,
+        start_lat,
+        start_lon,
+        end_lat,
+        end_lon,
+        max_additional_minutes,
+        route_index,
+        offset,
+        limit,
     )
     await _audit(
         "recommend_coverage_missions",
@@ -755,14 +793,18 @@ async def get_live_drive(offset: int = 0, limit: int = 50) -> CallToolResult:
 async def get_vehicle_economics(
     start_date: str | None = None,
     end_date: str | None = None,
-    imei: str | None = None,
+    vehicle_id: str | None = None,
+    timezone: str = DEFAULT_ZONE,
 ) -> CallToolResult:
     started = await _start_tool("get_vehicle_economics", limit=10)
+    low, high = bounds(start_date, end_date, timezone)
     result = await StatisticsService.get_gas_statistics(
-        imei=imei,
-        start_date=start_date,
-        end_date=end_date,
+        imei=await vehicle_key(vehicle_id),
+        start_date=low.isoformat() if low else None,
+        end_date=(high - timedelta(milliseconds=1)).isoformat() if high else None,
     )
+    result.pop("imei", None)
+    result.update(vehicle_id=vehicle_id, window=window_info(low, high, timezone))
     await _audit("get_vehicle_economics", started)
     return _result("Vehicle economics are ready.", result)
 
@@ -846,8 +888,11 @@ async def get_system_health() -> CallToolResult:
         .sort(-Trip.endTime)
         .first_or_none()
     )
+    report = await quality_report()
     result = {
-        "ok": True,
+        "ok": report["ok"],
+        "service_available": True,
+        "data_quality_warnings": report["warnings"],
         "as_of": datetime.now(UTC).isoformat(),
         "latest_historical_trip_end": (
             _json_default(latest_trip.endTime)
@@ -867,7 +912,7 @@ async def get_system_health() -> CallToolResult:
 
 @mcp.tool(
     title="Get coverage street segments",
-    description="Read street names, coverage status, distance and optional GeoJSON geometry in one coverage area. Filter by street_name and follow next_offset with the same filters.",
+    description="Read street segments, coverage status, length, first and last traversal, distinct trip counts and optional geometry. Use query_driving_data on segments for filtering or ranking by trip_count.",
     annotations=READ_ANNOTATIONS,
     meta=_tool_meta(invoking="Reading streets…", invoked="Street segments ready"),
     structured_output=False,
@@ -904,6 +949,9 @@ async def get_coverage_streets(
         {"area_id": oid, "segment_id": {"$in": [street.segment_id for street in page]}}
     ).to_list()
     by_segment = {state.segment_id: state for state in states}
+    stats = await traversal_stats(
+        oid, area.area_version, [street.segment_id for street in page]
+    )
     rows = []
     for street in page:
         state = by_segment.get(street.segment_id)
@@ -914,6 +962,15 @@ async def get_coverage_streets(
                 "highway_type": street.highway_type,
                 "length_miles": street.length_miles,
                 "status": state.status if state else "undriven",
+                "first_driven_at": _json_default(state.first_driven_at)
+                if state and state.first_driven_at
+                else None,
+                "last_driven_at": _json_default(state.last_driven_at)
+                if state and state.last_driven_at
+                else None,
+                **stats.get(street.segment_id, NO_TRAVERSALS),
+                "covered_length_miles": state.covered_length_miles if state else 0,
+                "manually_marked": bool(state and state.manually_marked),
                 **({"geometry": street.geometry} if include_geometry else {}),
             }
         )
@@ -928,6 +985,237 @@ async def get_coverage_streets(
             "streets": rows,
             "next_offset": offset + limit if len(streets) > limit else None,
         },
+    )
+
+
+async def _analytical_read(name, label, operation, *args):
+    started = await _start_tool(name, limit=20)
+    try:
+        result = await operation(*args)
+    except Exception:
+        await _audit(name, started, outcome="error")
+        raise
+    await _audit(
+        name, started, result_count=len(result["rows"]) if "rows" in result else None
+    )
+    return _result(label, result)
+
+
+@mcp.tool(
+    title="Get historical street coverage",
+    description="Use area_id from list_coverage_areas. Get percentages and miles before and after a window, percentage-point gain, every credited trip, manual credits, new segment IDs and street names. Set end alone for coverage through that day. Use the same date for start and end for one day. Date-only bounds include both days, timestamp end is exclusive. Totals use the current network. Sort most_miles for the biggest drives. Filter by trip_id from find_trips.",
+    annotations=READ_ANNOTATIONS,
+    meta=_tool_meta(
+        invoking="Reading street history…", invoked="Coverage history ready"
+    ),
+    structured_output=False,
+)
+async def get_coverage_history(
+    area_id: str,
+    start: str | None = None,
+    end: str | None = None,
+    timezone: str = DEFAULT_ZONE,
+    trip_id: str | None = None,
+    include_repeats: bool = False,
+    sort: Literal["latest", "most_miles"] = "latest",
+    offset: int = 0,
+    limit: int = 10,
+) -> CallToolResult:
+    return await _analytical_read(
+        "get_coverage_history",
+        "Street coverage history and changes.",
+        history,
+        area_id,
+        start,
+        end,
+        timezone,
+        trip_id,
+        include_repeats,
+        sort,
+        offset,
+        limit,
+    )
+
+
+@mcp.tool(
+    title="Query historical driving data",
+    description=(
+        "Read-only analysis across full historical datasets, before paging. Start with limit=1 and no plan to see fields. "
+        "Pass plan with filters (AND), any_of (OR), joins, group_by, metrics with aliases, having, sort and select. "
+        "Example: trips, plan={group_by:['month'],metrics:[{op:'sum',field:'distance_miles',alias:'miles'}],sort:[{field:'miles',descending:true}]}. "
+        "Join names prefix fields, e.g. trip.vehicle_id or route.duration_sec_avg. Join trip before route on credits, visits, traversals or region trips. "
+        "Use area_id for segments (current), credits, traversals, estimated intersections or road_streaks. Use region_id for county_trips or city_trips. "
+        "Dates filter trips, visits, fillups and area events. Calendar dates inclusive, timestamp end exclusive. "
+        "Joining route adds excess_distance_miles and excess_duration_seconds relative to route medians. "
+        "Straight-line distance is a geographic reference. Follow next_offset."
+    ),
+    annotations=READ_ANNOTATIONS,
+    meta=_tool_meta(invoking="Querying driving history…", invoked="Query ready"),
+    structured_output=False,
+)
+async def query_driving_data(
+    dataset: Dataset,
+    plan: Query | None = None,
+    area_id: str | None = None,
+    region_id: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    timezone: str = DEFAULT_ZONE,
+    offset: int = 0,
+    limit: int = 20,
+) -> CallToolResult:
+    return await _analytical_read(
+        "query_driving_data",
+        "Historical query results.",
+        query_data,
+        dataset,
+        plan or Query(),
+        area_id,
+        region_id,
+        start,
+        end,
+        timezone,
+        offset,
+        limit,
+    )
+
+
+@mcp.tool(
+    title="Get visit and stop history",
+    description="Find visits by arrival date, parked duration, local overnight stays, distinct days or frequently visited unnamed locations. Pair each arrival only to the next departure of that vehicle. Use group_by_site for rankings and site_id (saved place ID or returned unnamed site) for detail. Parking is inferred. Dates inclusive, timestamp end exclusive.",
+    annotations=READ_ANNOTATIONS,
+    meta=_tool_meta(
+        invoking="Pairing arrivals and departures…", invoked="Visits ready"
+    ),
+    structured_output=False,
+)
+async def get_visit_history(
+    start: str | None = None,
+    end: str | None = None,
+    timezone: str = DEFAULT_ZONE,
+    vehicle_id: str | None = None,
+    site_id: str | None = None,
+    unnamed_only: bool = False,
+    paired_only: bool = False,
+    overnight_only: bool = False,
+    min_minutes: float | None = None,
+    radius_meters: int = 100,
+    group_by_site: bool = False,
+    offset: int = 0,
+    limit: int = 20,
+) -> CallToolResult:
+    return await _analytical_read(
+        "get_visit_history",
+        "Visit history and parking estimates.",
+        visits,
+        start,
+        end,
+        timezone,
+        vehicle_id,
+        site_id,
+        unnamed_only,
+        paired_only,
+        overnight_only,
+        min_minutes,
+        radius_meters,
+        group_by_site,
+        offset,
+        limit,
+    )
+
+
+@mcp.tool(
+    title="Get vehicle, fill-up and calibrated odometer history",
+    description="List vehicles and public IDs, page all fillups by vehicle, dates and odometer range, or use view=odometer for calibration history, a date or instant (at) and mileage milestone search. Date-only at means end of local day. Odometer defaults to Marquise. Corrections are estimates from measured fill-ups. No stored reading is changed.",
+    annotations=READ_ANNOTATIONS,
+    meta=_tool_meta(
+        invoking="Checking vehicle history…", invoked="Vehicle history ready"
+    ),
+    structured_output=False,
+)
+async def get_vehicle_history(
+    view: Literal["vehicles", "fillups", "odometer"] = "vehicles",
+    vehicle_id: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    timezone: str = DEFAULT_ZONE,
+    at: str | None = None,
+    milestone_miles: float | None = None,
+    min_odometer: float | None = None,
+    max_odometer: float | None = None,
+    offset: int = 0,
+    limit: int = 20,
+) -> CallToolResult:
+    return await _analytical_read(
+        "get_vehicle_history",
+        "Vehicle history and readings.",
+        vehicle_history,
+        view,
+        vehicle_id,
+        start,
+        end,
+        timezone,
+        at,
+        milestone_miles,
+        min_odometer,
+        max_odometer,
+        offset,
+        limit,
+    )
+
+
+@mcp.tool(
+    title="Explore individual cities and counties",
+    description="List visited, unvisited, stopped or passed-through regions. For closest unvisited, supply latitude and longitude, status=unvisited, sort=nearest. Use region_id with view=trips for intersecting trip IDs and clipped miles or view=boundary for exact polygon vertex pages. List metrics reflect the last geographic sync.",
+    annotations=READ_ANNOTATIONS,
+    meta=_tool_meta(invoking="Exploring geography…", invoked="Region data ready"),
+    structured_output=False,
+)
+async def explore_geography(
+    level: Literal["county", "city"],
+    region_id: str | None = None,
+    search: str | None = None,
+    state_fips: str | None = None,
+    status: Literal[
+        "all", "visited", "unvisited", "stopped", "passed_through"
+    ] = "visited",
+    sort: Literal["name", "nearest", "visit_count", "last_visit", "miles"] = "name",
+    latitude: float | None = None,
+    longitude: float | None = None,
+    view: Literal["regions", "trips", "boundary"] = "regions",
+    offset: int = 0,
+    limit: int = 20,
+) -> CallToolResult:
+    return await _analytical_read(
+        "explore_geography",
+        "Geographic visit data.",
+        explore,
+        level,
+        region_id,
+        search,
+        state_fips,
+        status,
+        sort,
+        latitude,
+        longitude,
+        view,
+        offset,
+        limit,
+    )
+
+
+@mcp.tool(
+    title="Check data quality and processing freshness",
+    description="Check each scheduled processor's last success, missed runs, unassigned trip backlog, route builds, GPS observation availability, map matching errors, journal and geographic cache freshness. Use before assuming historical outputs are complete.",
+    annotations=READ_ANNOTATIONS,
+    meta=_tool_meta(
+        invoking="Checking processing history…", invoked="Data quality ready"
+    ),
+    structured_output=False,
+)
+async def get_data_quality() -> CallToolResult:
+    return await _analytical_read(
+        "get_data_quality", "Processing freshness and data quality.", quality_report
     )
 
 
