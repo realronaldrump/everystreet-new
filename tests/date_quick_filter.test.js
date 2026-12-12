@@ -98,3 +98,16 @@ test("since-yesterday range still renders as the yesterday preset", async () => 
 
   assert.equal(dateManager.detectPreset("2026-05-13", "2026-05-14"), "yesterday");
 });
+
+test("preset labels require the exact inclusive range shown in Insights", async () => {
+  const { default: dateManager } = await import(
+    "../static/js/modules/ui/date-manager.js"
+  );
+  const end = "2026-05-14";
+  assert.equal(dateManager.detectPreset("2026-04-15", end), "last-month");
+  assert.equal(dateManager.detectPreset("2026-04-14", end), null);
+  assert.equal(dateManager.detectPreset("2026-02-14", end), "last-quarter");
+  assert.equal(dateManager.detectPreset("2026-02-13", end), null);
+  assert.equal(dateManager.detectPreset("2025-05-14", end), "last-year");
+  assert.equal(dateManager.detectPreset("2025-05-15", end), null);
+});

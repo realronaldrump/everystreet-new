@@ -360,6 +360,19 @@
   & :is(th, td) {
     padding: var(--space-2);
     border-bottom: 1px solid var(--manual-rule-faint);
+    overflow-wrap: normal;
+  }
+
+  & td,
+  & th:nth-child(2),
+  & th:nth-child(3) {
+    white-space: nowrap;
+  }
+
+  & td small {
+    display: block;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
   }
 
   & th:first-child {
@@ -846,6 +859,10 @@
 
   #trends-data :is(th, td) {
     padding-inline: var(--space-1);
+  }
+
+  #trends-data th:last-child:not(:nth-child(3)) {
+    max-width: 5.5rem;
   }
 
   .movement-coverage {

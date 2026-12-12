@@ -50,6 +50,10 @@ const DateUtils = {
     return dayjs().subtract(1, "day").format("YYYY-MM-DD");
   },
 
+  getLastYearDate() {
+    return dayjs().subtract(1, "year").format("YYYY-MM-DD");
+  },
+
   getStartDate() {
     return (
       store.get("filters.startDate") ||

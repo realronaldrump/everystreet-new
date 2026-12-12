@@ -164,3 +164,13 @@ export function hourWindow(hour) {
 export function tripLink(transactionId) {
   return `/trips/${encodeURIComponent(transactionId)}`;
 }
+
+// Only shorten a postal suffix for display. Matching, search and trip lists
+// always use the exact destination label, including the full address.
+export function placeLabel(address) {
+  if (!address?.endsWith(", United States")) return address;
+  const parts = address.split(", ");
+  parts.pop();
+  if (parts.length > 1 && /^\d{5}(-\d{4})?$/.test(parts.at(-1))) parts.pop();
+  return parts.filter((part, i) => i < 2 || !part.endsWith(" County")).join(", ");
+}

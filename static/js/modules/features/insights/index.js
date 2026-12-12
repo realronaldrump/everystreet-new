@@ -229,7 +229,7 @@ export default async function initInsightsPage({ signal, cleanup } = {}) {
       const { recapRange, view, measure, page, day, hour, start, end, drilldown } =
         button.dataset;
       if (recapRange) {
-        void dateManager.setRange(recapRange);
+        void dateManager.setRange(recapRange, { notify: false });
       } else if (button.id === "recap-calendar") {
         event.stopPropagation();
         byId("date-picker-trigger")?.click();

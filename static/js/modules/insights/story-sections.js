@@ -6,6 +6,7 @@ import {
   formatDuration,
   hourWindow,
   miles,
+  placeLabel,
   tripLink,
   weekdays,
 } from "./formatters.js";
@@ -25,8 +26,8 @@ function renderLog(insights) {
       });
       return `<li><a class="recap-leg" href="${tripLink(trip.transactionId)}">
       <span class="leg-time">${escapeHtml(start)}</span>
-      <span class="leg-route"><strong>${escapeHtml(trip.destination || "Unknown stop")}</strong>
-      <small>From ${escapeHtml(trip.origin || "an unknown start")}</small></span>
+      <span class="leg-route"><strong title="${escapeHtml(trip.destination)}">${escapeHtml(placeLabel(trip.destination) || "Unknown stop")}</strong>
+      <small title="${escapeHtml(trip.origin)}">From ${escapeHtml(placeLabel(trip.origin) || "an unknown start")}</small></span>
       <span class="leg-length">${escapeHtml(miles(trip.distance))}<small>${trip.duration_seconds ? formatDuration(trip.duration_seconds) : "Time unavailable"}</small></span>
     </a></li>`;
     })
@@ -50,10 +51,17 @@ function renderPlaces(
       : "";
   const unlabeled = totalTrips - totalDestinationVisits;
   summary.textContent = uniquePlaces
-    ? `Your trips ended at ${amount(uniquePlaces, "named destination")}.${repeatText}${unlabeled ? " " + amount(unlabeled, "trip") + " had no label." : ""}`
+    ? `${totalTrips === 1 ? "Your trip ended at one named destination" : "Your trips ended at " + amount(uniquePlaces, "named destination")}.${repeatText}${unlabeled ? " " + amount(unlabeled, "trip") + " had no label." : ""}`
     : "These trips have no destination labels yet.";
   search.hidden = uniquePlaces <= 5;
   search.value = "";
+  const labels = destinations.map((p) => placeLabel(p.location));
+  const ambiguous = new Set();
+  const seen = new Set();
+  for (const label of labels) {
+    if (seen.has(label)) ambiguous.add(label);
+    seen.add(label);
+  }
   let limit = 5;
   let canExpand = false;
   function show() {
@@ -72,7 +80,9 @@ function renderPlaces(
         .slice(0, limit)
         .map((place) => {
           const index = destinations.indexOf(place);
-          const share = decimal((100 * place.visits) / totalTrips);
+          const name = ambiguous.has(labels[index]) ? place.location : labels[index];
+          const share = (100 * place.visits) / totalTrips;
+          const shareText = share < 0.05 ? "&lt;0.1" : decimal(share);
           const days =
             consistency.spanDays > 1 ? ` on ${amount(place.visit_days, "day")}` : "";
           const known =
@@ -82,12 +92,13 @@ function renderPlaces(
           return `<details class="recap-place">
         <summary>
           <span class="place-number">${index + 1}</span>
-          <span class="place-name">${escapeHtml(place.location)}</span>
+          <span class="place-name">${escapeHtml(name)}</span>
           <span class="place-bar" aria-hidden="true"><span style="width:${share}%"></span></span>
           <span>${amount(place.visits, "trip")}</span>
         </summary>
         <div class="place-body">
-          <p>${share}% of all trips ended here${days}. ${place.distance_count ? escapeHtml(miles(place.distance)) + " on arriving trips" + known + "." : "Distance unavailable."}
+          ${name === place.location ? "" : `<p>${escapeHtml(place.location)}</p>`}
+          <p>${shareText}% of all trips ended here${days}. ${place.distance_count ? escapeHtml(miles(place.distance)) + " on arriving trips" + known + "." : "Distance unavailable."}
             ${days ? "Latest trip on " + formatShortDate(place.last_start_date) + "." : ""}</p>
           <button type="button" class="recap-link" data-place-index="${index}">View ${amount(place.visits, "trip")} here</button>
         </div></details>`;
@@ -122,7 +133,10 @@ function renderRecords(insights, singleDay) {
   const rows = [];
   function trip(record, title, value) {
     if (!record) return;
-    const route = [record.origin, record.destination].filter(Boolean).join(" → ");
+    const route = [record.origin, record.destination]
+      .filter(Boolean)
+      .map(placeLabel)
+      .join(" → ");
     rows.push(`<a class="recap-record" href="${tripLink(record.transactionId)}">
       <span>${title}<small>${escapeHtml([formatShortDate(record.recorded_at), route].filter(Boolean).join(" · "))}</small></span>
       <strong>${escapeHtml(value)}</strong></a>`);

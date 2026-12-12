@@ -6,6 +6,7 @@ import {
   formatDuration,
   hourWindow,
   miles,
+  placeLabel,
   tripLink,
 } from "./formatters.js";
 
@@ -39,7 +40,12 @@ export function renderRecap(insights, snapshot, range) {
       ? ` on ${activeDays === spanDays ? "all " : ""}${amount(activeDays, "day")}`
       : "";
   const time = timed
-    ? ` and spent ${link("duration", formatDuration(insights.total_duration_seconds))} on the road`
+    ? ` and spent ${link(
+        "duration",
+        formatDuration(insights.total_duration_seconds).replace(/^\d+/, (hours) =>
+          decimal(hours, 0)
+        )
+      )} on the road`
     : "";
   document.getElementById("recap-sentence").innerHTML =
     `You took ${link("trips", amount(count, "trip"))}${days}${time}.`;
@@ -73,7 +79,10 @@ export function observations(insights, snapshot) {
   const notes = [];
   const longest = insights.records?.longest_trip;
   if (longest && count > 1) {
-    const route = [longest.origin, longest.destination].filter(Boolean).join(" → ");
+    const route = [longest.origin, longest.destination]
+      .filter(Boolean)
+      .map(placeLabel)
+      .join(" → ");
     const when = consistency.spanDays > 1 ? dateLabel(longest.recorded_at) : "";
     notes.push({
       icon: "route",
@@ -93,7 +102,7 @@ export function observations(insights, snapshot) {
     notes.push({
       icon: "road",
       kind: "short",
-      title: `${short} of ${measured} ${measured === count ? "trips" : "measured trips"} ${short === 1 ? "was" : "were"} under ${cutoff} miles`,
+      title: `${decimal(short, 0)} of ${decimal(measured, 0)} ${measured === count ? "trips" : "measured trips"} ${short === 1 ? "was" : "were"} under ${cutoff} miles`,
       detail: `${short === 1 ? "That trip totaled" : "They added up to"} ${miles(insights.short_distance)}, ${shareLabel} of your recorded miles.`,
     });
   } else if (measured > 1) {
@@ -114,7 +123,7 @@ export function observations(insights, snapshot) {
       icon: "clock",
       hour: peak,
       title: `${hourWindow(peak)} was your busiest hour`,
-      detail: `${timeSignature.hourly[peak]} of ${timeSignature.totalTrips} trips started in that hour.`,
+      detail: `${decimal(timeSignature.hourly[peak], 0)} of ${amount(timeSignature.totalTrips, "trip")} started in that hour.`,
     });
   }
   if (fuelLens.mpg != null) {
@@ -122,7 +131,7 @@ export function observations(insights, snapshot) {
       icon: "gas-pump",
       kind: "mpg",
       title: `${decimal(fuelLens.mpg)} MPG from fuel readings`,
-      detail: `${miles(fuelLens.totalDistance)} on ${decimal(fuelLens.totalFuel, 2)} gal across ${fuelLens.totalTrips === count ? (count === 1 ? "one trip" : "all " + amount(count, "trip")) : fuelLens.totalTrips + " of " + count + " trips"}.`,
+      detail: `${miles(fuelLens.totalDistance)} on ${decimal(fuelLens.totalFuel, 2)} gal across ${fuelLens.totalTrips === count ? (count === 1 ? "one trip" : "all " + amount(count, "trip")) : decimal(fuelLens.totalTrips, 0) + " of " + amount(count, "trip")}.`,
     });
   }
   if (insights.reported_fuel_count > fuelLens.totalTrips) {

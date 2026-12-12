@@ -75,12 +75,16 @@ export function comparisonText(rows, measure) {
   const distance = measure === "distance";
   const delta = distance ? latest.distanceDelta : latest.tripsDelta;
   const before = latest.previous;
-  const change = distance ? miles(Math.abs(delta)) : amount(Math.abs(delta), "trip");
+  const magnitude = Math.abs(delta);
+  const direction = delta > 0 ? "more" : "fewer";
+  const change = distance
+    ? `${miles(magnitude).replace(/ mi$/, "")} ${direction} ${magnitude === 1 ? "mile" : "miles"}`
+    : `${decimal(magnitude, 0)} ${direction} ${magnitude === 1 ? "trip" : "trips"}`;
   const current = dateLabel(latest.start, latest.end);
   const prior = dateLabel(before.start, before.end);
   if (Math.abs(delta) < 1e-8)
     return `${current} and ${prior} had the same ${distance ? "mileage" : "trip count"}.`;
-  return `${current} had ${change} ${delta > 0 ? "more" : distance ? "less" : "fewer"} than ${prior}.`;
+  return `You ${distance ? "drove" : "took"} ${change} during ${current} than during ${prior}.`;
 }
 
 function renderTable(rows, measure, view) {
@@ -88,7 +92,7 @@ function renderTable(rows, measure, view) {
   const compare = view !== "daily" && rows.some((row) => row.previous);
   const distance = measure === "distance";
   const heading = compare
-    ? `<th scope="col">${distance ? "Miles" : "Trips"} vs. prior ${view === "weekly" ? "week" : "month"}</th>`
+    ? `<th scope="col">${distance ? "Miles" : "Trips"} vs. last ${view === "weekly" ? "week" : "month"}</th>`
     : "";
   host.innerHTML = `<table><caption class="visually-hidden">Trip totals and dates in this chart</caption><thead><tr>
     <th scope="col">Dates</th><th scope="col">Miles</th><th scope="col">Trips</th>${heading}</tr></thead><tbody>
@@ -100,7 +104,7 @@ function renderTable(rows, measure, view) {
           const diff = distance ? Number(raw.toFixed(1)) : raw;
           delta = (diff > 0 ? "+" : "") + (distance ? decimal(diff) : diff);
           if (distance && row.distanceDeltaPct != null)
-            delta += ` (${decimal(row.distanceDeltaPct)}%)`;
+            delta += `<small>(${decimal(row.distanceDeltaPct)}%)</small>`;
         }
         const label =
           dateLabel(row.start, row.end) + (row.isPartial ? " · Partial" : "");
@@ -234,6 +238,12 @@ export function renderTrends({
   const value = distance ? miles(peak) : amount(peak, "trip");
   const unit = { daily: "day", weekly: "week", monthly: "month" }[view];
   const comparison = comparisonText(rows, measure);
+  const total = rows.reduce((sum, row) => sum + row[measure], 0);
+  const share = total > 0 ? Math.round((100 * peak) / total) : 0;
+  const detail =
+    view === "daily" && share > 0 && share < 100
+      ? ` That’s ${share}% of your ${distance ? "miles" : "trips"} across these ${amount(rows.length, "day")}.`
+      : "";
   const message =
     distance && rows.some((r) => r.missing)
       ? "Mileage totals cover only the trips with a distance reading."
@@ -245,7 +255,7 @@ export function renderTrends({
             : "No trips on these dates."
           : peaks.length > 1
             ? `${amount(peaks.length, unit)} tied at ${value} each.`
-            : `${dateLabel(top.start, top.end)} had the ${distance ? "most miles" : "most trips"} with ${value}.`;
+            : `You ${distance ? "drove the farthest" : "took the most trips"} ${top.start === top.end ? "on" : "during"} ${dateLabel(top.start, top.end)} (${value}).${detail}`;
   document.getElementById("trends-narrative").textContent = comparison || message;
   renderTable(rows, measure, view);
   drawChart(rows, measure);

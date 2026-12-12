@@ -786,7 +786,7 @@ const dateManager = {
     }
   },
 
-  async setRange(range) {
+  async setRange(range, options) {
     const btn = document.querySelector(`[data-range="${range}"]`);
     if (btn) {
       btn.classList.add("btn-loading");
@@ -799,7 +799,7 @@ const dateManager = {
         store.set("ui.lastFilterPreset", range);
         store.saveUIState();
         // Auto-apply for presets
-        await this.applyFilters();
+        await this.applyFilters(options);
       } else {
         throw new Error("Invalid date range");
       }
@@ -846,13 +846,13 @@ const dateManager = {
       if (diffDays === 6) {
         return "last-week";
       }
-      if (diffDays === 29 || diffDays === 30) {
+      if (diffDays === 29) {
         return "last-month";
       }
-      if (diffDays === 89 || diffDays === 90) {
+      if (diffDays === 89) {
         return "last-quarter";
       }
-      if (diffDays === 364 || diffDays === 365) {
+      if (start === dateUtils.getLastYearDate()) {
         return "last-year";
       }
     }
@@ -933,7 +933,7 @@ const dateManager = {
       yesterday: "Since Yesterday",
       "last-week": "Last 7 Days",
       "last-month": "Last 30 Days",
-      "last-quarter": "Last Quarter",
+      "last-quarter": "Last 90 Days",
       "last-year": "Last Year",
       "all-time": "All Time",
     };
@@ -960,7 +960,7 @@ const dateManager = {
     trigger?.classList.toggle("has-filter", isNotToday);
   },
 
-  applyFilters() {
+  applyFilters({ notify = true } = {}) {
     const sIn = store.getElement(CONFIG.UI.selectors.dpStartDate);
     const eIn = store.getElement(CONFIG.UI.selectors.dpEndDate);
     const btn = store.getElement(CONFIG.UI.selectors.datePickerApply);
@@ -989,6 +989,7 @@ const dateManager = {
       this.updateDateDisplay();
       this.highlightActivePreset();
       this.closeDropdown();
+      if (!notify) return;
       const fd = (d) => dateUtils.formatForDisplay(d, { dateStyle: "short" });
       utils.showNotification(
         `Filters applied: ${fd(startDateVal)} to ${fd(endDateVal)}`,

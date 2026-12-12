@@ -241,12 +241,14 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 /* === Theme Toggle — quiet icon button (checkbox under the hood) === */
 .theme-toggle {
   position: relative;
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   width: var(--touch-target);
@@ -295,6 +297,7 @@
   background: var(--manual-paper);
   border-right: 1.5px solid var(--manual-ink);
   z-index: var(--z-drawer);
+
   /* Closed, the drawer sits past its own offset shadow and is hidden
      from focus once it has slid away. */
   transform: translateX(calc(-100% - 8px));
@@ -539,6 +542,22 @@
     right: var(--space-2);
     top: var(--space-2);
     max-width: calc(100% - var(--space-4));
+  }
+}
+
+/* Let long date ranges give up space before the header's tap targets. */
+@media (width <= 480px) {
+  .header-container,
+  .tools-section {
+    gap: var(--space-1);
+  }
+
+  .menu-toggle-btn {
+    margin-right: var(--space-1);
+  }
+
+  .header-container .brand-logo::after {
+    display: none;
   }
 }
 

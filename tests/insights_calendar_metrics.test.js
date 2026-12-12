@@ -9,6 +9,7 @@ import {
 import {
   calculateDaysDiff,
   calculatePreviousRange,
+  placeLabel,
 } from "../static/js/modules/insights/formatters.js";
 import { formatShortDate } from "../static/js/modules/insights/story-sections.js";
 import { formatTripDateTime, tripRow } from "../static/js/modules/insights/modal.js";
@@ -82,8 +83,8 @@ test("compare the last two full weeks even when today ends the selected range", 
     "weekly",
     { start: "2026-09-01", end: "2026-09-21", asOf: "2026-09-21" }
   );
-  assert.match(comparisonText(weeks, "distance"), /10.0 mi more/);
-  assert.match(comparisonText(weeks, "count"), /1 trip more/);
+  assert.match(comparisonText(weeks, "distance"), /10.0 more miles/);
+  assert.match(comparisonText(weeks, "count"), /1 more trip/);
   assert.doesNotMatch(comparisonText(weeks, "distance"), /500|21,/);
   assert.equal(comparisonText(weeks.slice(0, 2), "distance"), "");
   assert.equal(defaultView(7), "daily");
@@ -99,7 +100,7 @@ test("unrounded daily mileage survives grouping, with zero baselines handled sep
   );
   assert.equal(weeks[1].distance, 3.14567);
   assert.equal(weeks[1].distanceDeltaPct, null);
-  assert.match(comparisonText(weeks, "distance"), /3.1 mi more/);
+  assert.match(comparisonText(weeks, "distance"), /3.1 more miles/);
 });
 
 test("trip rows link to the actual trip, escape labels and distinguish missing distance from zero", () => {
@@ -131,5 +132,18 @@ test("a missing distance leaves trip comparisons intact but suppresses mileage d
   assert.equal(weeks[1].distanceDelta, null);
   assert.equal(weeks[1].distanceDeltaPct, null);
   assert.equal(comparisonText(weeks, "distance"), "");
-  assert.match(comparisonText(weeks, "count"), /1 trip more/);
+  assert.match(comparisonText(weeks, "count"), /1 more trip/);
+});
+
+test("address summaries retain locality and do not shorten custom names", () => {
+  assert.equal(
+    placeLabel("Main St, Town, Farms County, 11111, United States"),
+    "Main St, Town"
+  );
+  assert.equal(
+    placeLabel("Airport Rd, Farms County, 11111, United States"),
+    "Airport Rd, Farms County"
+  );
+  assert.equal(placeLabel("Market, deli and grocery"), "Market, deli and grocery");
+  assert.equal(placeLabel(null), null);
 });
