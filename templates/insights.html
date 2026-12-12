@@ -1,387 +1,178 @@
 {% extends "base.html" %}
-
 {% from "partials/_assets.html" import static_css with context %}
 
-{% block title %}
-
-Driving Insights
-{% endblock %}
-
-
+{% block title %}Driving Insights{% endblock %}
 {% block extra_css %}
-
   {{ static_css("pages/insights.css") }}
 {% endblock %}
 
-
 {% block content %}
-
-  <div id="insights-page" class="insights-container">
-    <header class="page-masthead">
-      <div class="pm-lead">
-        <p class="pm-eyebrow">Insights &amp; Tracking</p>
-        <h1 class="pm-title">Insights</h1>
-        <p class="pm-sub">
-          Totals, driving patterns, and most-visited places.
-        </p>
-      </div>
-    </header>
-
+<div id="insights-page">
+  <header class="page-masthead insights-toolbar">
+    <h1>Driving insights</h1>
     {% if not auth_context.viewer_mode %}
-    <div class="insights-toolbar">
-      <p class="insights-range-copy">Selected range <strong id="insights-range">Loading…</strong><span>Dates and trip starts use each trip’s local time.</span></p>
-      <button type="button" class="btn btn-secondary" id="insights-refresh">Refresh insights</button>
+    <div class="recap-actions">
+      <div class="segmented-control" role="group" aria-label="Quick date ranges">
+        <button type="button" data-recap-range="today">Today</button>
+        <button type="button" data-recap-range="last-week">7 days</button>
+        <button type="button" data-recap-range="last-month">30 days</button>
+        <button type="button" id="recap-calendar" aria-label="Choose dates" title="Choose dates">
+          <i class="far fa-calendar" aria-hidden="true"></i>
+        </button>
+      </div>
+      <button type="button" id="insights-refresh" aria-label="Refresh insights" title="Refresh insights">
+        <i class="fas fa-rotate-right" aria-hidden="true"></i>
+      </button>
     </div>
-    <p id="insights-status" class="story-empty" role="status">Loading insights…</p>
-    {% else %}
-    <p class="story-empty">Log in to explore your trips, destinations, and driving patterns.</p>
     {% endif %}
-    <div id="insights-content" aria-busy="true" hidden>
-    <section class="insights-section">
-      <div class="section-header">
-        <h2 class="section-title">
-          At a glance
-        </h2>
-      </div>
+  </header>
 
-      <div class="figure-band metrics-band">
-        <div class="figure metric-figure">
-          <button type="button"
-                  class="figure-label metric-figure-label insights-drilldown-trigger"
-                  data-drilldown="trips">
-            Trips taken
-          </button>
-          <span class="figure-readout">
-            <span class="figure-value counter" id="total-trips">0</span>
-          </span>
-          <p class="metric-context" id="trips-context">Needs a few more trips.</p>
-        </div>
-        <div class="figure-rule" aria-hidden="true"></div>
-        <div class="figure metric-figure">
-          <button type="button"
-                  class="figure-label metric-figure-label insights-drilldown-trigger"
-                  data-drilldown="distance">
-            Total distance
-          </button>
-          <span class="figure-readout">
-            <span class="figure-value counter" id="total-distance">0</span>
-            <span class="figure-unit">mi</span>
-          </span>
-          <p class="metric-context" id="distance-context">Needs more trips to compare against.</p>
-        </div>
-        <div class="figure-rule" aria-hidden="true"></div>
-        <div class="figure metric-figure">
-          <button type="button"
-                  class="figure-label metric-figure-label insights-drilldown-trigger"
-                  data-drilldown="duration">
-            Trip time
-          </button>
-          <span class="figure-readout">
-            <span class="figure-value figure-value-sm" id="total-time" data-value-flash>—</span>
-          </span>
-          <p class="metric-context" id="time-context">Your usual driving hours show up here.</p>
-        </div>
-        <div class="figure-rule" aria-hidden="true"></div>
-        <div class="figure metric-figure">
-          <button type="button"
-                  class="figure-label metric-figure-label insights-drilldown-trigger"
-                  data-drilldown="fuel">
-            Fuel used
-          </button>
-          <span class="figure-readout">
-            <span class="figure-value counter" id="total-fuel">0</span>
-            <span class="figure-unit">gal</span>
-          </span>
-          <p class="metric-context" id="fuel-context">Fuel reported by the trip device.</p>
-        </div>
+  {% if auth_context.viewer_mode %}
+    <p class="story-empty">Log in to explore your drives and favorite stops.</p>
+  {% else %}
+  <p id="insights-status" class="story-empty" role="status">Gathering your trips…</p>
+  <div id="insights-content" aria-busy="true" hidden>
+    <section class="recap-intro" aria-labelledby="recap-title">
+      <div class="recap-copy">
+        <p class="recap-date" id="insights-range"></p>
+        <h2 id="recap-title"></h2>
+        <p id="recap-sentence"></p>
+        <p id="recap-coverage" class="recap-note" hidden></p>
       </div>
+      {% include "partials/plates/_insights_road.html" %}
     </section>
-    <section class="insights-section movement-section">
-      <div class="section-header">
-        <h2 class="section-title">
-          Most-used mapped streets
-        </h2>
-        <p class="section-subtitle">
-Ranked by distinct trips using each street or sampled segment. A trip counts once, even if it returns to the same street.
-        </p>
-        <p class="section-subtitle" id="movement-method-note">Rankings cover sampled matched paths. They are not a complete street census.</p>
-      </div>
 
-      <div class="movement-layout">
-        <article class="movement-map-card">
-          <header class="movement-map-header">
-            <div class="movement-meta-strip">
-              <span class="movement-meta-pill" id="movement-trip-count">0 matched trips analyzed</span>
-              <span class="movement-meta-pill" id="movement-feature-count">0 streets and segments mapped</span>
-              <span class="movement-meta-pill" id="movement-sync-state">Matched trip geometry only</span>
-            </div>
-            <p class="movement-map-caption" id="movement-map-caption">
-Select a ranked item or map line to view details. Street names and distances are approximate.
-            </p>
-          </header>
-          <div class="movement-map-shell">
-            <div id="movement-map"
-                 role="region"
-                 aria-label="Most-used mapped streets map">
-            </div>
-            <div class="movement-map-empty story-empty" id="movement-map-empty">
-              Not enough matched trip geometry in this range yet.
-            </div>
-          </div>
-          <aside class="movement-detail-panel" id="movement-detail-panel">
-            <div class="movement-detail-empty">
-Select a street or segment to see trips and sampled distance.
-            </div>
-          </aside>
-        </article>
-
-        <aside class="movement-rankings">
-          <div class="toggle-group segmented-control movement-toggle-group"
-               id="movement-layer-toggle"
-               aria-label="Movement ranking type">
-            <button class="toggle-btn segment active"
-                    type="button"
-                    data-movement-layer="streets"
-                    aria-pressed="true">
-Top streets
-            </button>
-            <button class="toggle-btn segment"
-                    type="button"
-                    data-movement-layer="segments"
-                    aria-pressed="false">
-Top segments
-            </button>
-          </div>
-
-          <section class="movement-rank-card is-active" data-rank-panel="streets">
-            <h3 class="movement-rank-title">
-Most-used streets
-            </h3>
-            <ol class="movement-rank-list" id="movement-top-streets">
-              <li class="story-empty">
-No ranked streets for this range yet.
-              </li>
-            </ol>
-            <button type="button" class="movement-more-btn" id="movement-streets-more" hidden>
-View more streets
-            </button>
-          </section>
-
-          <section class="movement-rank-card" data-rank-panel="segments">
-            <h3 class="movement-rank-title">
-Most-used sampled segments
-            </h3>
-            <ol class="movement-rank-list" id="movement-top-segments">
-              <li class="story-empty">
-No ranked street segments for this range yet.
-              </li>
-            </ol>
-            <button type="button" class="movement-more-btn" id="movement-segments-more" hidden>
-View more segments
-            </button>
-          </section>
-        </aside>
-      </div>
-    </section>
-    <section class="insights-section story-shell">
-      <div class="section-header">
-        <h2 class="section-title">
-          Over time
-        </h2>
-        <p class="section-subtitle">
-Totals include days without trips. Select a chart point or table row to see its trips.
-        </p>
-      </div>
-
-      <div class="story-grid">
-        <article class="chart-card chart-large">
-          <div class="chart-header">
-            <h3 class="chart-title">
-              <button type="button"
-                      class="insights-drilldown-trigger insights-title-button"
-                      data-drilldown="trips">
-Movement over time
-              </button>
-            </h3>
-            <div class="chart-controls">
-              <div class="toggle-group segmented-control" aria-label="Trend resolution">
-                <button class="toggle-btn segment active" data-view="daily" aria-pressed="true">
-Daily
-                </button>
-                <button class="toggle-btn segment" data-view="weekly" aria-pressed="false">
-Weekly
-                </button>
-                <button class="toggle-btn segment" data-view="monthly" aria-pressed="false">
-Monthly
-                </button>
-              </div>
-            </div>
-          </div>
-          <div class="chart-body">
-            <div class="chart-loading" id="trends-loading">
-              <div class="chart-loading-spinner">
-              </div>
-            </div>
-            <canvas id="trendsChart" role="img" aria-label="Distance and trips over time" style="display: none"></canvas>
-          </div>
-          <p id="trends-resolution-note" class="section-subtitle"></p>
-          <details class="insights-chart-data"><summary>View chart data and trips</summary><div id="trends-data"></div></details>
-          <div class="story-narrative" id="trends-narrative">
-            Comparison facts will appear after a few periods in this range.
-          </div>
-        </article>
-
-        <article class="rhythm-panel">
-          <div class="rhythm-header">
-            <h3>
-Period comparison
-            </h3>
-            <div class="toggle-group segmented-control" id="rhythm-period-toggle" aria-label="Comparison period">
-              <button class="toggle-btn segment active" data-rhythm-view="weekly" aria-pressed="true">
-Weekly
-              </button>
-              <button class="toggle-btn segment" data-rhythm-view="monthly" aria-pressed="false">
-Monthly
-              </button>
-            </div>
-          </div>
-          <div class="rhythm-storyrail" id="rhythm-storyrail" aria-label="Period comparisons">
-            <div class="story-empty">
-Not enough data in this range to compare periods yet.
-            </div>
-          </div>
-        </article>
-      </div>
-    </section>
-    <section class="insights-section">
-      <div class="section-header">
-        <h2 class="section-title">
-          Habits
-        </h2>
-        <p class="section-subtitle">
-What keeps repeating in this range. Click a card for the trips behind it.
-        </p>
-      </div>
-
-      <div class="insight-scenes-grid" id="insight-scenes">
-        <div class="story-empty">
-Not enough data in this range to compute pattern cards yet.
-        </div>
-      </div>
-    </section>
-    <section class="insights-section">
-      <div class="section-header">
-        <h2 class="section-title">
-          Driving rhythm
-        </h2>
-        <p class="section-subtitle">
-Weekday and hour patterns across the selected range
-        </p>
-      </div>
-
-      <div class="time-signature-layout">
-        <div class="chart-card time-heatmap-card">
-          <div class="chart-header">
-            <h3 class="chart-title">
-Starts by weekday and hour
-            </h3>
-            <span class="time-heatmap-scale-label">Stronger blue means more trips. Select a cell.</span>
-          </div>
-          <div class="time-heatmap-scroll" aria-label="Trip starts heatmap">
-            <div id="timeHeatmap"
-                 class="time-heatmap-plot"
-                 role="group"
-                 aria-label="Trip starts by weekday and hour">
-            </div>
+    <div class="recap-spread">
+      <section class="recap-section" id="recap-timeline" hidden>
+        <h2>Your day on the road</h2>
+        <ol id="day-log"></ol>
+        <button type="button" id="day-more" class="recap-link" data-drilldown="trips" hidden></button>
+      </section>
+      <section class="recap-section" id="recap-trends" hidden>
+        <div class="recap-heading">
+          <h2>Along the way</h2>
+          <div class="segmented-control" role="group" aria-label="Chart measure">
+            <button type="button" data-measure="distance">Miles</button>
+            <button type="button" data-measure="count">Trips</button>
           </div>
         </div>
-
-        <aside class="time-signature-panel" id="time-signature">
-          <div class="story-empty">
-Not enough rhythm data in this range yet.
-          </div>
-        </aside>
-      </div>
-    </section>
-    <section class="insights-section">
-      <div class="section-header">
-        <h2 class="section-title">
-          Top destinations
-        </h2>
-        <p class="section-subtitle">
-Places ranked by trip arrivals. Distances are miles driven on trips ending there.
-        </p>
-      </div>
-
-      <div class="places-layout">
-        <div class="places-orbit"
-             id="places-orbit"
-             role="group"
-             aria-label="Ranked destinations">
-          <div class="story-empty">
-No destination clusters in this date range.
-          </div>
+        <p id="trends-narrative"></p>
+        <div class="recap-plot">
+          <canvas id="trendsChart" role="img" aria-label="Trips over time"></canvas>
         </div>
-        <aside class="places-detail-panel" id="places-detail-panel">
-          <div class="places-detail-empty">
-            <p>
-Select a destination to see details.
-            </p>
+        <div class="recap-heading">
+          <div class="segmented-control" role="group" aria-label="Group trips by">
+            <button type="button" data-view="daily">Day</button>
+            <button type="button" data-view="weekly">Week</button>
+            <button type="button" data-view="monthly">Month</button>
           </div>
-        </aside>
-      </div>
-    </section>
-    <section class="insights-section">
-      <div class="section-header">
-        <h2 class="section-title">
-          Records
-        </h2>
-        <p class="section-subtitle">
-Highest totals within the selected range. These are not all-time records.
-        </p>
-      </div>
-
-      <div class="records-timeline" id="records-timeline">
-        <div class="story-empty">
-No records in this date range.
+          <span id="trends-resolution-note" class="recap-note"></span>
         </div>
+        <div class="recap-heading" id="trend-pages" hidden>
+          <button type="button" class="recap-link" data-page="older">Earlier</button>
+          <span class="recap-note"></span>
+          <button type="button" class="recap-link" data-page="newer">Later</button>
+        </div>
+        <details class="recap-table">
+          <summary>See totals and trips by date</summary>
+          <div id="trends-data"></div>
+        </details>
+      </section>
+      <section class="recap-section recap-notes">
+        <h2>What stood out</h2>
+        <div id="insight-scenes"></div>
+      </section>
+    </div>
+
+    <section class="recap-section" id="recap-places">
+      <div class="recap-heading">
+        <h2>Where you stopped</h2>
+        <input type="search" id="places-search" placeholder="Find a destination" aria-label="Find a destination" hidden>
       </div>
+      <p id="places-summary"></p>
+      <div id="places-orbit"></div>
+      <button type="button" class="recap-link" id="places-more" hidden></button>
     </section>
+
+    <div class="recap-explore">
+      <details id="recap-hours">
+        <summary>When you set off<span id="time-signature"></span></summary>
+        <p class="recap-note">Trip starts by local hour. Select a count to see those trips.</p>
+        <div class="time-heatmap-scroll" tabindex="0" role="region" aria-label="Trip starts by weekday and hour">
+          <div id="timeHeatmap"></div>
+        </div>
+      </details>
+      <details id="recap-records">
+        <summary>Memorable drives<span>Highlights from these dates</span></summary>
+        <div id="records-timeline"></div>
+      </details>
+      <details class="movement-section" id="recap-streets">
+        <summary>Streets you drove<span>Explore the map and rankings</span></summary>
+        <p class="recap-note" id="movement-method-note"></p>
+        <p id="movement-status" role="status"></p>
+        <button type="button" class="recap-link" id="movement-retry" hidden>Try again</button>
+        <div class="movement-layout" id="movement-layout" hidden>
+          <div class="movement-map-card">
+            <div class="movement-map-shell">
+              <div id="movement-map" role="region" aria-label="Sampled streets by number of trips"></div>
+              <div class="movement-map-empty story-empty" id="movement-map-empty"></div>
+            </div>
+            <div id="movement-detail-panel" aria-live="polite"></div>
+            <p id="movement-map-caption" class="recap-note"></p>
+          </div>
+          <div class="movement-rankings">
+            <div class="segmented-control" id="movement-layer-toggle" role="group" aria-label="Street rankings">
+              <button type="button" data-movement-layer="streets" aria-pressed="true">Streets</button>
+              <button type="button" data-movement-layer="segments" aria-pressed="false">Segments</button>
+            </div>
+            <div class="movement-rank-card" data-rank-panel="streets">
+              <ol class="movement-rank-list" id="movement-top-streets"></ol>
+              <button type="button" class="movement-more-btn recap-link" id="movement-streets-more" hidden></button>
+            </div>
+            <div class="movement-rank-card" data-rank-panel="segments">
+              <ol class="movement-rank-list" id="movement-top-segments"></ol>
+              <button type="button" class="movement-more-btn recap-link" id="movement-segments-more" hidden></button>
+            </div>
+          </div>
+          <p class="recap-note movement-coverage">
+            <span id="movement-trip-count"></span>
+            <span id="movement-feature-count"></span>
+            <span id="movement-sync-state"></span>
+          </p>
+        </div>
+      </details>
+      <details id="recap-method">
+        <summary>How the numbers work<span id="sample-note"></span></summary>
+        <div class="recap-method-copy">
+          <p>Only saved Bouncie trips count. Live, inactive and invalid trips are excluded. A drive belongs to the local day and hour it started, even if it ended after midnight.</p>
+          <p id="method-coverage"></p>
+          <p>Trip time runs from start to finish, including stops. The median is the middle trip length when sorted by distance. A day with no saved trips counts as zero trips.</p>
+          <p>Fuel comes from the trip device. MPG divides the combined miles by the combined gallons for trips with a distance and a positive fuel reading. Fill-ups are tracked separately on the <a href="/gas-tracking">Gas page</a>.</p>
+          <p>Destinations group identical labels. A road name can cover several stops. Each trip contributes one arrival if it has a label. Dates reflect when those trips started.</p>
+        </div>
+      </details>
     </div>
   </div>
-  <div class="custom-tooltip" id="custom-tooltip">
-  </div>
-  <div class="modal fade"
-       id="tripDetailsModal"
-       tabindex="-1"
-       aria-labelledby="tripDetailsModalLabel"
-       aria-hidden="true">
-    <div class="modal-dialog modal-lg modal-dialog-scrollable">
-      <div class="modal-content">
-        <div class="modal-header">
-          <div>
-            <h5 class="modal-title" id="tripDetailsModalLabel">
-Trips
-            </h5>
-            <p class="modal-subtitle" id="tripDetailsModalCount">
-0 trips
-            </p>
-          </div>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close">
-          </button>
+  {% endif %}
+</div>
+{% if not auth_context.viewer_mode %}
+<div class="modal fade" id="tripDetailsModal" tabindex="-1" aria-labelledby="tripDetailsModalLabel"
+     aria-describedby="tripDetailsModalCount" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="tripDetailsModalLabel">Trips</h2>
+          <p class="modal-subtitle" id="tripDetailsModalCount" role="status"></p>
         </div>
-        <div class="modal-body">
-          <div class="modal-trips-grid" id="modal-trips-grid">
-            <div class="modal-trip-empty">
-              <i class="fas fa-route" style="font-size:1.5rem;opacity:0.4"></i>
-              <span>No trips found</span>
-            </div>
-          </div>
-        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div id="modal-trips-grid"></div>
+        <button type="button" id="modal-more" class="btn btn-secondary" hidden>Show more trips</button>
       </div>
     </div>
   </div>
+</div>
+{% endif %}
 {% endblock %}
-
-
-{# Page scripts are loaded via route-loader + swup. #}

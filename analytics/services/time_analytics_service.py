@@ -3,7 +3,11 @@
 import logging
 from typing import Any
 
-from analytics.services.insight_query import insight_query
+from analytics.services.insight_query import (
+    destination_label_expr,
+    insight_query,
+    measurement,
+)
 from db.aggregation import aggregate_to_list
 from db.aggregation_utils import (
     build_time_period_expr,
@@ -24,6 +28,9 @@ class TimeAnalyticsService:
         time_type: str,
         time_value: int,
         day_value: int | None = None,
+        *,
+        limit: int = 100,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """
         Get trips for a specific time period (hour or day of week).
@@ -109,18 +116,19 @@ class TimeAnalyticsService:
                     "startTime": 1,
                     "endTime": 1,
                     "duration": "$duration_seconds",
-                    "distance": 1,
-                    "startLocation": 1,
-                    "destination": 1,
+                    "distance": measurement("distance"),
+                    "startLocation": destination_label_expr("startLocation"),
+                    "destination": destination_label_expr(),
                     "maxSpeed": 1,
                     "totalIdleDuration": "$totalIdleDuration",
                     "fuelConsumed": 1,
                     "timeZone": 1,
-                    "startTimeZone": 1,
+                    "startTimeZone": get_mongo_tz_expr(),
                 },
             },
-            {"$sort": {"startTime": -1}},
-            {"$limit": 100},
+            {"$sort": {"startTime": -1, "transactionId": 1}},
+            {"$skip": max(0, offset)},
+            {"$limit": max(1, min(limit, 500))},
         ]
 
         return await aggregate_to_list(Trip, pipeline)

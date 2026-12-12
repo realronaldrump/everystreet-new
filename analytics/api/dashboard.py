@@ -24,6 +24,8 @@ async def get_movement_insights(request: Request):
     query = insight_query(
         TripQuerySpec.from_request(request).to_mongo_query(enforce_source=True)
     )
+    if request.query_params.get("refresh") == "true":
+        return await MobilityInsightsService.get_mobility_insights(query)
     return await _movement_insights_cached(query)
 
 
@@ -43,16 +45,28 @@ async def _metrics_cached(query: dict):
 @router.get("/api/driving-insights")
 async def get_driving_insights(request: Request):
     """Get aggregated driving insights."""
+    spec = TripQuerySpec.from_request(request)
+    include_patterns = request.query_params.get("include_patterns") == "true"
+    start, end = spec.resolve_date_window()
+    if include_patterns and (not start or not end or start > end):
+        raise HTTPException(status_code=400, detail="Invalid date range")
     try:
         include_movement = str(
             request.query_params.get("include_movement", "true")
         ).lower() not in {"0", "false", "no", "off"}
-        query = TripQuerySpec.from_request(
-            request,
-            include_invalid=True,
-        ).to_mongo_query(enforce_source=True)
-        query["invalid"] = {"$ne": True}
+        if include_patterns:
+            # The interactive recap and its trip lists must both reflect current
+            # history, even immediately after an edit, import or manual refresh.
+            return await DashboardService.get_driving_insights(
+                spec.to_mongo_query(),
+                include_movement=include_movement,
+                include_patterns=True,
+                day_log=start == end,
+            )
+        query = spec.to_mongo_query()
         return await _driving_insights_cached(query, include_movement)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Error in get_driving_insights")
         raise HTTPException(

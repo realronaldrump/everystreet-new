@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { observations } from "../static/js/modules/insights/metrics.js";
 import {
   aggregatePeriods,
   computeConsistencyStats,
@@ -59,26 +60,19 @@ test("computeConsistencyStats includes quiet days at both ends of the selected r
   assert.equal(stats.activeDaysRatio, 3.2);
 });
 
-test("computeExplorationStats differentiates routine vs diversified patterns", () => {
-  const concentrated = computeExplorationStats(
+test("return visits count different trip dates, with unlabeled trips left in the denominator", () => {
+  const stats = computeExplorationStats(
     [
-      { location: "Home", visits: 18 },
-      { location: "Store", visits: 2 },
+      { location: "Home", visits: 8, visit_days: 3 },
+      { location: "Store", visits: 2, visit_days: 1 },
+      { location: "", visits: 1, visit_days: 1 },
     ],
-    20
+    11
   );
-  const diversified = computeExplorationStats(
-    [
-      { location: "Home", visits: 5 },
-      { location: "Gym", visits: 5 },
-      { location: "Cafe", visits: 5 },
-      { location: "Office", visits: 5 },
-    ],
-    20
-  );
-
-  assert.ok(concentrated.explorationScore < diversified.explorationScore);
-  assert.ok(concentrated.topShareTrips > diversified.topShareTrips);
+  assert.equal(stats.repeated, 1);
+  assert.equal(stats.uniquePlaces, 2);
+  assert.equal(stats.totalDestinationVisits, 10);
+  assert.equal(stats.totalTrips, 11);
 });
 
 test("computeTimeSignature works with sparse and dense distributions", () => {
@@ -86,8 +80,8 @@ test("computeTimeSignature works with sparse and dense distributions", () => {
   assert.equal(sparse.totalTrips, 0);
   assert.equal(sparse.hourly.length, 24);
   assert.equal(sparse.weekday.length, 7);
-  assert.equal(sparse.weightedHour, null);
-  assert.equal(sparse.weightedHourLabel, "--");
+  assert.deepEqual(sparse.peakHours, []);
+  assert.deepEqual(sparse.peakDays, []);
 
   const dense = computeTimeSignature(
     [
@@ -104,11 +98,11 @@ test("computeTimeSignature works with sparse and dense distributions", () => {
   );
 
   assert.equal(dense.totalTrips, 24);
-  assert.equal(dense.peakHour, 18);
-  assert.equal(dense.peakDayLabel, "Tuesday");
+  assert.deepEqual(dense.peakHours, [18]);
+  assert.deepEqual(dense.peakDays, [2]);
 });
 
-test("computeTimeSignature averages clock hours circularly across midnight", () => {
+test("equal peaks across midnight never fabricate a midnight peak", () => {
   const signature = computeTimeSignature(
     [
       { hour: 23, count: 1 },
@@ -117,8 +111,7 @@ test("computeTimeSignature averages clock hours circularly across midnight", () 
     []
   );
 
-  assert.equal(signature.weightedHour, 0);
-  assert.equal(signature.weightedHourLabel, "12 AM");
+  assert.deepEqual(signature.peakHours, [1, 23]);
 });
 
 test("computeFuelLens safely handles zero fuel and standard ratios", () => {
@@ -127,7 +120,7 @@ test("computeFuelLens safely handles zero fuel and standard ratios", () => {
 
   const withFuel = computeFuelLens(8, 240, 6);
   assert.equal(withFuel.mpg, 30);
-  assert.equal(withFuel.fuelPerTrip, 1.33);
+  assert.equal(computeFuelLens(8, 240, 0).mpg, null);
 });
 
 test("deriveInsightsSnapshot pairs fuel with distance from fuel-bearing trips", () => {
@@ -149,15 +142,47 @@ test("deriveInsightsSnapshot pairs fuel with distance from fuel-bearing trips", 
 
 test("deriveInsightsSnapshot does not fabricate time patterns for an empty range", () => {
   const snapshot = deriveInsightsSnapshot({});
-  const signature = snapshot.patternCards.find((card) => card.id === "signature");
-  const weekday = snapshot.patternCards.find((card) => card.id === "weekday");
+  assert.deepEqual(snapshot.timeSignature.peakDays, []);
+  assert.deepEqual(snapshot.timeSignature.peakHours, []);
+});
 
-  assert.equal(signature.value, "--");
-  assert.equal(signature.detail, "No trip start-time data in this range.");
-  assert.equal(signature.action, null);
-  assert.equal(weekday.value, "--");
-  assert.equal(weekday.detail, "No weekday trip data in this range.");
-  assert.equal(weekday.action, null);
+test("short trips, hour windows and fuel describe the measured populations", () => {
+  const insights = {
+    total_trips: 12,
+    distance_count: 10,
+    short_trip_count: 6,
+    short_trip_miles: 5,
+    short_distance: 15,
+    total_distance: 100,
+    fuel_consumed_for_mpg: 2,
+    fuel_trip_count: 7,
+    reported_fuel_count: 8,
+    total_fuel_consumed: 3,
+    fuel_distance: 60,
+  };
+  const analytics = {
+    daily_distances: [
+      { date: "2026-09-07", count: 6 },
+      { date: "2026-09-08", count: 6 },
+    ],
+    time_distribution: [
+      { hour: 0, count: 5 },
+      { hour: 1, count: 4 },
+      { hour: 16, count: 3 },
+    ],
+  };
+  const notes = observations(insights, deriveInsightsSnapshot({ insights, analytics }));
+  assert.match(notes.find((n) => n.kind === "short").title, /6 of 10 measured trips/);
+  assert.match(notes.find((n) => n.kind === "short").detail, /15%/);
+  assert.match(notes.find((n) => n.hour === 0).detail, /5 of 12/);
+  assert.match(notes.find((n) => n.kind === "mpg").detail, /7 of 12/);
+  assert.match(notes.find((n) => n.kind === "fuel").title, /3.00 gal/);
+  analytics.daily_distances.pop();
+  assert.ok(
+    !observations(insights, deriveInsightsSnapshot({ insights, analytics })).some(
+      (n) => n.hour != null
+    )
+  );
 });
 
 test("periods include quiet weeks and flag clipped boundary periods", () => {
@@ -181,11 +206,8 @@ test("periods include quiet weeks and flag clipped boundary periods", () => {
   assert.equal(weeks[3].distanceDeltaPct, null);
 });
 
-test("midnight belongs to late night and malformed dates never roll into another month", () => {
-  assert.equal(
-    computeTimeSignature([{ hour: 0, count: 5 }], []).dominantDaypart,
-    "lateNight"
-  );
+test("midnight is a valid hour and malformed dates never roll into another month", () => {
+  assert.deepEqual(computeTimeSignature([{ hour: 0, count: 5 }], []).peakHours, [0]);
   assert.deepEqual(aggregatePeriods([{ date: "2026-02-31", count: 1 }]), []);
 });
 

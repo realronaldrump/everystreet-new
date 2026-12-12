@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { aggregateByView } from "../static/js/modules/insights/charts.js";
+import {
+  aggregateByView,
+  comparisonText,
+  defaultView,
+} from "../static/js/modules/insights/charts.js";
 import {
   calculateDaysDiff,
   calculatePreviousRange,
 } from "../static/js/modules/insights/formatters.js";
 import { formatShortDate } from "../static/js/modules/insights/story-sections.js";
-import { formatTripDateTime } from "../static/js/modules/insights/modal.js";
+import { formatTripDateTime, tripRow } from "../static/js/modules/insights/modal.js";
 
 test("trip modal respects canonical numeric timezone offsets", () => {
   assert.equal(
@@ -66,4 +70,66 @@ test("insight chart buckets preserve API calendar dates and Monday weeks", () =>
     { start: monthly[0].start, end: monthly[0].end },
     { start: "2026-07-01", end: "2026-07-31" }
   );
+});
+
+test("compare the last two full weeks even when today ends the selected range", () => {
+  const weeks = aggregateByView(
+    [
+      { date: "2026-09-10", count: 1, distance: 20 },
+      { date: "2026-09-18", count: 2, distance: 30 },
+      { date: "2026-09-21", count: 9, distance: 500 },
+    ],
+    "weekly",
+    { start: "2026-09-01", end: "2026-09-21", asOf: "2026-09-21" }
+  );
+  assert.match(comparisonText(weeks, "distance"), /10.0 mi more/);
+  assert.match(comparisonText(weeks, "count"), /1 trip more/);
+  assert.doesNotMatch(comparisonText(weeks, "distance"), /500|21,/);
+  assert.equal(comparisonText(weeks.slice(0, 2), "distance"), "");
+  assert.equal(defaultView(7), "daily");
+  assert.equal(defaultView(90), "weekly");
+  assert.equal(defaultView(365), "monthly");
+});
+
+test("unrounded daily mileage survives grouping, with zero baselines handled separately", () => {
+  const weeks = aggregateByView(
+    [{ date: "2026-09-14", count: 1, distance: 3.14567 }],
+    "weekly",
+    { start: "2026-09-07", end: "2026-09-20" }
+  );
+  assert.equal(weeks[1].distance, 3.14567);
+  assert.equal(weeks[1].distanceDeltaPct, null);
+  assert.match(comparisonText(weeks, "distance"), /3.1 mi more/);
+});
+
+test("trip rows link to the actual trip, escape labels and distinguish missing distance from zero", () => {
+  const trip = {
+    transactionId: "one/two",
+    destination: "<script>",
+    distance: 0,
+    startTime: "2026-09-08T02:00:00Z",
+    startTimeZone: "-0600",
+  };
+  const row = tripRow(trip, "trips");
+  assert.match(row, /href="\/trips\/one%2Ftwo"/);
+  assert.match(row, /0.0 mi/);
+  assert.match(row, /Sep 7/);
+  assert.doesNotMatch(row, /<script>/);
+  assert.match(tripRow({ ...trip, distance: null }, "trips"), /Distance unavailable/);
+});
+
+test("a missing distance leaves trip comparisons intact but suppresses mileage deltas", () => {
+  const weeks = aggregateByView(
+    [
+      { date: "2026-09-07", count: 2, distance: 8, distance_count: 2 },
+      { date: "2026-09-14", count: 3, distance: 0, distance_count: 0 },
+    ],
+    "weekly",
+    { start: "2026-09-07", end: "2026-09-20" }
+  );
+  assert.equal(weeks[1].missing, 3);
+  assert.equal(weeks[1].distanceDelta, null);
+  assert.equal(weeks[1].distanceDeltaPct, null);
+  assert.equal(comparisonText(weeks, "distance"), "");
+  assert.match(comparisonText(weeks, "count"), /1 trip more/);
 });

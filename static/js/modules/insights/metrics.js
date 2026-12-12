@@ -1,106 +1,164 @@
-/**
- * Insights Metrics Module (ES6)
- * Handles counter animations and metric updates for the driving insights page.
- */
+import { escapeHtml } from "../utils.js";
+import {
+  amount,
+  dateLabel,
+  decimal,
+  formatDuration,
+  hourWindow,
+  miles,
+  tripLink,
+} from "./formatters.js";
 
-import metricAnimator from "../ui/metric-animator.js";
-import { formatHourLabel } from "./formatters.js";
-import { getState } from "./state.js";
-
-function setText(id, value) {
-  const element = document.getElementById(id);
-  if (!element) {
-    return;
-  }
-  element.textContent = value;
+function link(kind, text) {
+  return `<button type="button" class="recap-link" data-drilldown="${kind}">${escapeHtml(text)}</button>`;
 }
 
-/**
- * Animate a counter element to a target value
- * @param {string} elementId - ID of the element to animate
- * @param {number} endValue - Target value
- * @param {number} decimals - Number of decimal places (default 0)
- */
-function animateCounter(elementId, endValue, decimals = 0) {
-  const element = document.getElementById(elementId);
-  if (!element) {
-    return;
-  }
-
-  if (metricAnimator?.animateById) {
-    metricAnimator.animateById(elementId, endValue, { decimals });
-    return;
-  }
-
-  element.textContent = Number(endValue || 0).toFixed(decimals);
+export function renderRecap(insights, snapshot, range) {
+  const {
+    total_trips: count,
+    distance_count: measured,
+    duration_count: timed,
+  } = insights;
+  const { activeDays, spanDays } = snapshot.consistency;
+  const distance = miles(insights.total_distance).replace(/ mi$/, "");
+  const title = document.getElementById("recap-title");
+  title.innerHTML = measured
+    ? link("distance", distance) +
+      ` <em>${insights.total_distance === 1 ? "mile" : "miles"}</em>`
+    : escapeHtml(amount(count, "trip"));
+  title
+    .querySelector("button")
+    ?.setAttribute("aria-label", `${distance} miles, see trips by distance`);
+  document.getElementById("insights-range").textContent = dateLabel(
+    range.start,
+    range.end,
+    true
+  );
+  const days =
+    spanDays > 1
+      ? ` on ${activeDays === spanDays ? "all " : ""}${amount(activeDays, "day")}`
+      : "";
+  const time = timed
+    ? ` and spent ${link("duration", formatDuration(insights.total_duration_seconds))} on the road`
+    : "";
+  document.getElementById("recap-sentence").innerHTML =
+    `You took ${link("trips", amount(count, "trip"))}${days}${time}.`;
+  const coverage = [];
+  if (range.imei) coverage.push("Selected vehicle only");
+  if (measured < count)
+    coverage.push(`Distance recorded for ${measured} of ${count} trips`);
+  if (timed < count) coverage.push(`Time recorded for ${timed} of ${count} trips`);
+  if (insights.utc_fallback_count)
+    coverage.push(
+      `UTC used for ${amount(insights.utc_fallback_count, "trip")} without a local time zone`
+    );
+  const note = document.getElementById("recap-coverage");
+  note.hidden = !coverage.length;
+  note.textContent = coverage.join(" · ");
+  document.getElementById("sample-note").textContent =
+    `${amount(count, "saved trip")}${range.imei ? " · Selected vehicle" : ""}`;
+  document.getElementById("method-coverage").textContent =
+    `Of ${amount(count, "trip")}, ${measured} had a distance, ${timed} had a valid duration and ${insights.reported_fuel_count} had a positive fuel reading. Missing measurements are left out of the corresponding totals.${measured > 1 ? " The median trip was " + miles(insights.median_distance) + " and the average was " + miles(insights.total_distance / measured) + "." : ""}`;
 }
 
-/**
- * Update a time metric element with formatted hours and minutes
- * @param {string} elementId - ID of the element to update
- * @param {number} seconds - Duration in seconds
- */
-function updateTimeMetric(elementId, seconds) {
-  const element = document.getElementById(elementId);
-  if (!element) {
-    return;
+// Each observation opens precisely the trips that support it.
+export function observations(insights, snapshot) {
+  const { consistency, timeSignature, fuelLens } = snapshot;
+  const {
+    total_trips: count,
+    distance_count: measured,
+    short_trip_count: short,
+    short_trip_miles: cutoff,
+  } = insights;
+  const notes = [];
+  const longest = insights.records?.longest_trip;
+  if (longest && count > 1) {
+    const route = [longest.origin, longest.destination].filter(Boolean).join(" → ");
+    const when = consistency.spanDays > 1 ? dateLabel(longest.recorded_at) : "";
+    notes.push({
+      icon: "route",
+      href: tripLink(longest.transactionId),
+      title: `Your longest drive was ${miles(longest.distance)}`,
+      detail: [route, when].filter(Boolean).join(" · ") || "Open this drive",
+    });
   }
-
-  const safeSeconds = Number.isFinite(Number(seconds)) ? Number(seconds) : 0;
-  const hours = Math.floor(safeSeconds / 3600);
-  const minutes = Math.floor((safeSeconds % 3600) / 60);
-  element.textContent = `${hours}h ${minutes}m`;
+  if (measured > 1 && short > 0 && short < measured) {
+    const share = (100 * insights.short_distance) / insights.total_distance;
+    const shareLabel =
+      share > 0 && share < 1
+        ? "less than 1%"
+        : share > 99 && share < 100
+          ? "more than 99%"
+          : `${Math.round(share)}%`;
+    notes.push({
+      icon: "road",
+      kind: "short",
+      title: `${short} of ${measured} ${measured === count ? "trips" : "measured trips"} ${short === 1 ? "was" : "were"} under ${cutoff} miles`,
+      detail: `${short === 1 ? "That trip totaled" : "They added up to"} ${miles(insights.short_distance)}, ${shareLabel} of your recorded miles.`,
+    });
+  } else if (measured > 1) {
+    notes.push({
+      icon: "road",
+      kind: "distance",
+      title: `The median drive was ${miles(insights.median_distance)}`,
+      detail: `Across ${amount(measured, "trip")}, the average was ${miles(insights.total_distance / measured)}.`,
+    });
+  }
+  const [peak] = timeSignature.peakHours;
+  if (
+    consistency.activeDays > 1 &&
+    timeSignature.peakHours.length === 1 &&
+    timeSignature.hourly[peak] > 1
+  ) {
+    notes.push({
+      icon: "clock",
+      hour: peak,
+      title: `${hourWindow(peak)} was your busiest hour`,
+      detail: `${timeSignature.hourly[peak]} of ${timeSignature.totalTrips} trips started in that hour.`,
+    });
+  }
+  if (fuelLens.mpg != null) {
+    notes.push({
+      icon: "gas-pump",
+      kind: "mpg",
+      title: `${decimal(fuelLens.mpg)} MPG from fuel readings`,
+      detail: `${miles(fuelLens.totalDistance)} on ${decimal(fuelLens.totalFuel, 2)} gal across ${fuelLens.totalTrips === count ? (count === 1 ? "one trip" : "all " + amount(count, "trip")) : fuelLens.totalTrips + " of " + count + " trips"}.`,
+    });
+  }
+  if (insights.reported_fuel_count > fuelLens.totalTrips) {
+    notes.push({
+      icon: "gas-pump",
+      kind: "fuel",
+      title: `${decimal(insights.total_fuel_consumed, 2)} gal reported in total`,
+      detail: `${amount(insights.reported_fuel_count - fuelLens.totalTrips, "fuel reading")} without distance excluded from MPG.`,
+    });
+  }
+  if (!insights.reported_fuel_count) {
+    notes.push({
+      icon: "gas-pump",
+      title: "No fuel estimate",
+      detail: "The device reported no positive fuel readings for these trips.",
+    });
+  }
+  return notes;
 }
 
-/**
- * Update all metrics with current data
- */
-export function updateAllMetrics() {
-  const state = getState();
-  const { insights = {}, metrics = {} } = state.data;
-
-  // Primary counters
-  animateCounter("total-trips", Number(insights.total_trips) || 0);
-  animateCounter("total-distance", Number(insights.total_distance) || 0, 1);
-  if (Number(insights.fuel_trip_count) > 0) {
-    animateCounter("total-fuel", Number(insights.total_fuel_consumed) || 0, 2);
-  } else {
-    setText("total-fuel", "—");
-  }
-  updateTimeMetric("total-time", Number(metrics.total_duration_seconds) || 0);
-
-  // Context copy sourced from derived insights
-  const derived = state.derivedInsights;
-  if (!derived) {
-    setText("trips-context", "Needs a few more trips.");
-    setText("distance-context", "Needs more trips to compare against.");
-    setText("time-context", "Your usual driving hours show up here.");
-    setText("fuel-context", "Fuel reported by the trip device.");
-    return;
-  }
-
-  const consistency = derived.consistency || {};
-  const timeSignature = derived.timeSignature || {};
-  const fuelLens = derived.fuelLens || {};
-
-  setText(
-    "trips-context",
-    `Drove on ${(consistency.activeDaysRatio || 0).toFixed(1)}% of days in this range`
-  );
-  setText(
-    "distance-context",
-    `${Number(consistency.activeDays) || 0} driving days in this range`
-  );
-  setText(
-    "time-context",
-    Number(timeSignature.totalTrips) > 0
-      ? `Most trips start around ${formatHourLabel(Number(timeSignature.peakHour))}`
-      : "No trip start-time data in this range."
-  );
-
-  const fuelText =
-    fuelLens.mpg == null
-      ? "No usable device fuel data in this range"
-      : `${fuelLens.mpg.toFixed(1)} MPG · ${fuelLens.totalTrips} trips with fuel data`;
-  setText("fuel-context", fuelText);
+export function renderObservations(insights, snapshot) {
+  document.getElementById("insight-scenes").innerHTML = observations(insights, snapshot)
+    .map((note) => {
+      const tag = note.href ? "a" : note.kind || note.hour != null ? "button" : "div";
+      const attrs = note.href
+        ? `href="${note.href}"`
+        : note.kind
+          ? `type="button" data-drilldown="${note.kind}"`
+          : note.hour != null
+            ? `type="button" data-hour="${note.hour}"`
+            : "";
+      return `<${tag} class="recap-observation" ${attrs}>
+      <i class="fas fa-${note.icon}" aria-hidden="true"></i>
+      <span><strong>${escapeHtml(note.title)}</strong><span>${escapeHtml(note.detail)}</span></span>
+      ${tag !== "div" ? '<i class="fas fa-chevron-right" aria-hidden="true"></i>' : ""}
+    </${tag}>`;
+    })
+    .join("");
 }

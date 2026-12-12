@@ -68,6 +68,8 @@ async def get_time_period_trips(request: Request):
         )
 
     try:
+        limit = int(request.query_params.get("limit", "100"))
+        offset = int(request.query_params.get("offset", "0"))
         day_value = None
         if time_type == "cell":
             raw_day_value = request.query_params.get("day_value")
@@ -89,6 +91,8 @@ async def get_time_period_trips(request: Request):
             time_type,
             time_value,
             day_value=day_value,
+            limit=limit,
+            offset=offset,
         )
     except ValueError as e:
         raise HTTPException(
@@ -111,10 +115,11 @@ async def get_drilldown_trips(request: Request):
 
     try:
         limit = int(limit_raw)
+        offset = int(request.query_params.get("offset", "0"))
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="limit must be an integer",
+            detail="limit and offset must be integers",
         )
 
     try:
@@ -123,6 +128,7 @@ async def get_drilldown_trips(request: Request):
             kind,
             limit,
             destination=request.query_params.get("destination"),
+            offset=offset,
         )
     except ValueError as e:
         raise HTTPException(

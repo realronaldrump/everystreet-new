@@ -4,8 +4,14 @@
  *
  * Common formatters are imported from the central formatters module.
  */
+import { CONFIG } from "../core/config.js";
 import store from "../core/store.js";
-import { formatDateToString, formatDuration, formatHourLabel } from "../utils.js";
+import {
+  getStorage,
+  formatDateToString,
+  formatDuration,
+  formatHourLabel,
+} from "../utils.js";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -58,7 +64,9 @@ export function formatDate(date) {
 export function getDateRange() {
   const today = formatDate(new Date());
   const filters = store.get("filters") || {};
+  const vehicle = filters.vehicle || getStorage(CONFIG.STORAGE_KEYS.selectedVehicle);
   return {
+    imei: typeof vehicle === "string" ? vehicle.trim() : "",
     start: filters.startDate || today,
     end: filters.endDate || today,
   };
@@ -100,4 +108,59 @@ export function calculatePreviousRange(startDate, periodDays) {
     start: formatCalendarDate(prevStartDateObj),
     end: formatCalendarDate(prevEndDateObj),
   };
+}
+
+export const weekdays = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+const dayFormatter = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const weekdayFormatter = new Intl.DateTimeFormat("en-US", {
+  weekday: "long",
+  month: "long",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+export function dateLabel(start, end = start, full = false) {
+  const first = parseCalendarDate(start);
+  const last = parseCalendarDate(end);
+  if (!first || !last) return "";
+  if (start === end) return (full ? weekdayFormatter : dayFormatter).format(first);
+  return dayFormatter.formatRange(first, last);
+}
+
+export function amount(value, unit, plural = `${unit}s`) {
+  return `${value.toLocaleString("en-US")} ${value === 1 ? unit : plural}`;
+}
+
+export function decimal(value, digits = 1) {
+  return Number(value).toLocaleString("en-US", {
+    maximumFractionDigits: digits,
+    minimumFractionDigits: digits,
+  });
+}
+
+export function miles(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "Distance unavailable";
+  return `${value > 0 && value < 0.05 ? "<0.1" : decimal(value)} mi`;
+}
+
+export function hourWindow(hour) {
+  return `${formatHourLabel(hour)}–${formatHourLabel((hour + 1) % 24)}`;
+}
+
+export function tripLink(transactionId) {
+  return `/trips/${encodeURIComponent(transactionId)}`;
 }

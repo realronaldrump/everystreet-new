@@ -765,3 +765,19 @@ async def test_remove_trip_clears_stale_only_profile(mobility_db) -> None:
     await MobilityInsightsService.remove_trip(trip.id, trip.transactionId)
 
     assert await TripMobilityProfile.find({}).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_city_display_name_is_not_a_street(mobility_db):
+    del mobility_db
+    geocoder = AsyncMock()
+    geocoder.reverse.return_value = {
+        "display_name": "Town, State",
+        "address": {"city": "Town"},
+    }
+    street = await MobilityInsightsService._street_name_for_cell(
+        str(h3.latlng_to_cell(37.7749, -122.4194, 11)),
+        resolution=11,
+        geocoder=geocoder,
+    )
+    assert street is None

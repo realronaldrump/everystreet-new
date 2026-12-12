@@ -1,369 +1,271 @@
-/**
- * Insights Main Module (ES6)
- * Main initialization and event handling for the driving insights page
- */
-
-import * as InsightsAPI from "../../insights/api.js";
-import * as InsightsCharts from "../../insights/charts.js";
-import * as InsightsFormatters from "../../insights/formatters.js";
-import * as InsightsMetrics from "../../insights/metrics.js";
+import { fetchMovement, loadAllData } from "../../insights/api.js";
+import {
+  defaultView,
+  destroyCharts,
+  pageOffset,
+  renderHours,
+  renderTrends,
+} from "../../insights/charts.js";
+import { deriveInsightsSnapshot } from "../../insights/derived-insights.js";
+import {
+  calculateDaysDiff,
+  dateLabel,
+  formatDate,
+  getDateRange,
+  parseCalendarDate,
+} from "../../insights/formatters.js";
+import { renderObservations, renderRecap } from "../../insights/metrics.js";
 import {
   destroyTripModal,
   loadAndShowTripsForDrilldown,
+  loadAndShowTripsForTimePeriod,
 } from "../../insights/modal.js";
 import {
   bindMovementControls,
   destroyMovementInsights,
   renderMovementInsights,
 } from "../../insights/movement.js";
-import * as InsightsState from "../../insights/state.js";
-import * as InsightsStories from "../../insights/story-sections.js";
-import notificationManager from "../../ui/notifications.js";
+import { renderAllStorySections } from "../../insights/story-sections.js";
+import dateManager from "../../ui/date-manager.js";
 import { isAbortError } from "../../utils.js";
 
-let tooltipInstances = [];
-let pageSignal = null;
-
-/**
- * Initialize the driving insights page
- */
 export default async function initInsightsPage({ signal, cleanup } = {}) {
-  pageSignal = signal || null;
-  const returnTeardown = typeof cleanup !== "function";
-  const teardown = () => {
-    currentDataController?.abort();
-    currentDataController = null;
-    stopAutoRefresh();
+  const byId = (id) => document.getElementById(id);
+  const root = byId("insights-page");
+  const content = byId("insights-content");
+  if (!root || !content || signal?.aborted) return;
+  const status = byId("insights-status");
+  const refresh = byId("insights-refresh");
+  const streets = byId("recap-streets");
+  const layout = byId("movement-layout");
+  const mapStatus = byId("movement-status");
+  const retry = byId("movement-retry");
+  const life = new AbortController();
+  const options = { signal: life.signal };
+  let request;
+  let movement;
+  let model;
+  let lastReport;
+  let interval;
+  let refreshMap = false;
+
+  function teardown() {
+    if (life.signal.aborted) return;
+    life.abort();
+    request?.abort();
+    movement?.abort();
+    clearInterval(interval);
     destroyTripModal();
-    InsightsCharts.destroyCharts?.();
-    InsightsStories.destroyStorySections?.();
+    destroyCharts();
     destroyMovementInsights();
-    tooltipInstances.forEach((instance) => instance?.dispose?.());
-    tooltipInstances = [];
-    pageSignal = null;
-  };
+  }
+  signal?.addEventListener("abort", teardown, { once: true });
+  cleanup?.(teardown);
 
-  if (!returnTeardown) {
-    cleanup(teardown);
+  function setStatus(message = "") {
+    status.textContent = message;
+    status.hidden = !message;
   }
 
-  setupEventListeners(signal);
-  document
-    .getElementById("insights-refresh")
-    ?.addEventListener("click", () => loadAllData(), signal ? { signal } : false);
-  syncViewToggleButtons(InsightsState.getState().currentView);
-  syncRhythmToggleButtons(InsightsState.getState().rhythmView);
-
-  window.addEventListener("beforeunload", stopAutoRefresh, signal ? { signal } : false);
-  initTooltips();
-  InsightsCharts.initCharts();
-  document.addEventListener(
-    "themeChanged",
-    () => InsightsCharts.updateAllCharts(),
-    signal ? { signal } : false
-  );
-  await loadAllData(signal);
-  if (signal?.aborted) {
-    return returnTeardown ? teardown : undefined;
-  }
-  startAutoRefresh();
-  return returnTeardown ? teardown : undefined;
-}
-
-/**
- * Initialize Bootstrap tooltips
- */
-function initTooltips() {
-  if (typeof bootstrap !== "undefined" && bootstrap.Tooltip) {
-    tooltipInstances = Array.from(
-      document.querySelectorAll('[data-bs-toggle="tooltip"]')
-    ).map((el) => bootstrap.Tooltip.getOrCreateInstance(el));
-  }
-}
-
-/**
- * Setup all event listeners
- */
-function setupEventListeners(signal) {
-  document.addEventListener(
-    "historicalTripsUpdated",
-    () => {
-      void loadAllData();
-    },
-    signal ? { signal } : false
-  );
-  // React to global date-filter changes triggered elsewhere in the app
-  document.addEventListener(
-    "filtersApplied",
-    () => {
-      loadAllData();
-    },
-    signal ? { signal } : false
-  );
-
-  // View toggles
-  document.querySelectorAll(".toggle-btn").forEach((btn) => {
-    btn.addEventListener("click", handleToggleChange, signal ? { signal } : false);
-  });
-
-  // Drill-down triggers (titles on cards/charts/etc.)
-  document.querySelectorAll(".insights-drilldown-trigger").forEach((el) => {
-    el.addEventListener("click", handleDrilldownClick, signal ? { signal } : false);
-  });
-
-  bindMovementControls(signal);
-}
-
-function renderStorySectionsFromState() {
-  const state = InsightsState.getState();
-  const snapshot = InsightsStories.renderAllStorySections({
-    ...state.data,
-    currentView: state.currentView,
-    rhythmView: state.rhythmView,
-    currentRange: state.currentRange,
-  });
-
-  InsightsState.updateState({ derivedInsights: snapshot });
-}
-
-let currentDataController = null;
-
-/**
- * Load all data for the insights page
- */
-async function loadAllData(signalOverride) {
-  const baseSignal = signalOverride ?? pageSignal;
-  if (baseSignal?.aborted) {
-    return;
+  function resetMap() {
+    movement?.abort();
+    movement = null;
+    destroyMovementInsights();
+    layout.hidden = true;
+    retry.hidden = true;
+    mapStatus.textContent = "";
+    byId("movement-method-note").textContent = "";
   }
 
-  if (currentDataController) {
-    currentDataController.abort();
-  }
-  currentDataController = new AbortController();
-  const activeSignal = currentDataController.signal;
-
-  const onBaseAbort = () =>
-    currentDataController?.signal === activeSignal && currentDataController.abort();
-  if (baseSignal) {
-    baseSignal.addEventListener("abort", onBaseAbort, { once: true });
-  }
-
-  InsightsState.updateState({ isLoading: true });
-  showLoadingStates();
-
-  try {
-    const dateRange = InsightsFormatters.getDateRange();
-    document.getElementById("insights-range").textContent =
-      `${dateRange.start} – ${dateRange.end}`;
-
-    // Update current period length (in days) for metrics that rely on it
-    const periodDays = InsightsFormatters.calculateDaysDiff(
-      dateRange.start,
-      dateRange.end
-    );
-    InsightsState.updateState({
-      currentPeriod: periodDays,
-      currentRange: {
-        ...dateRange,
-        asOf: InsightsFormatters.formatDate(new Date()),
-      },
-    });
-
-    // Street geometry has independent loading and error states; it never blocks totals.
-    const movementRequest = InsightsAPI.fetchMovement(dateRange, activeSignal).then(
-      (payload) => ({ payload }),
-      (error) => ({ error })
-    );
-    const allData = await InsightsAPI.loadAllData(dateRange, activeSignal);
-    if (activeSignal?.aborted) {
-      return;
-    }
-
-    // Update state with fetched data
-    InsightsState.updateData(allData.current);
-
-    // Update UI
-    hideLoadingStates();
-    InsightsCharts.updateAllCharts();
-    renderStorySectionsFromState();
-    InsightsMetrics.updateAllMetrics();
-    const tripCount = Number(allData.current.insights.total_trips) || 0;
-    setPageStatus(
-      tripCount
-        ? ""
-        : "No trips in this date range. Choose another range using the date filter above."
-    );
-    document.getElementById("insights-content").hidden = tripCount === 0;
-    const movement = await movementRequest;
-    if (activeSignal.aborted) return;
-    if (movement.error) {
-      renderMovementInsights(null);
-      document.getElementById("movement-map-empty").textContent =
-        "Street rankings could not load. Use Refresh insights to retry.";
-      document.getElementById("movement-sync-state").textContent =
-        "Street rankings unavailable";
-    } else {
+  async function showMap() {
+    if (!streets.open || !model || movement || content.hidden) return;
+    movement = new AbortController();
+    const active = movement.signal;
+    retry.hidden = true;
+    mapStatus.textContent = "Finding streets on your saved routes…";
+    try {
+      const payload = await fetchMovement(model.currentRange, active, refreshMap);
+      if (active.aborted) return;
+      layout.hidden = false;
+      mapStatus.textContent = "";
       renderMovementInsights({
-        ...movement.payload,
-        total_historical_trips: tripCount,
+        ...payload,
+        total_historical_trips: model.insights.total_trips,
       });
+    } catch (error) {
+      if (active.aborted || isAbortError(error)) return;
+      resetMap();
+      mapStatus.textContent =
+        "The street map couldn’t load. Your trip totals are still available.";
+      retry.hidden = false;
     }
-  } catch (error) {
-    if (isAbortError(error) || activeSignal?.aborted) {
+  }
+
+  function updateChart() {
+    if (!model || model.snapshot.consistency.spanDays === 1) return;
+    for (const button of root.querySelectorAll("[data-view],[data-measure]")) {
+      const { view, measure } = button.dataset;
+      button.setAttribute(
+        "aria-pressed",
+        String(view ? model.view === view : model.measure === measure)
+      );
+    }
+    renderTrends(model);
+  }
+
+  async function load({ force = false, quiet = false } = {}) {
+    if (
+      life.signal.aborted ||
+      (quiet &&
+        (request ||
+          document.hidden ||
+          byId("tripDetailsModal")?.classList.contains("show")))
+    )
       return;
+    request?.abort();
+    request = new AbortController();
+    const active = request.signal;
+    const range = { ...getDateRange(), asOf: formatDate(new Date()) };
+    const same =
+      model &&
+      ["start", "end", "imei", "asOf"].every(
+        (key) => model.currentRange[key] === range[key]
+      );
+    const span = calculateDaysDiff(range.start, range.end);
+    if (!same) {
+      model = null;
+      lastReport = null;
+      content.hidden = true;
+      destroyCharts();
+      destroyTripModal();
+      resetMap();
+      setStatus("Gathering your trips…");
     }
-    console.error("Error loading data:", error);
-    document.getElementById("insights-content").hidden = true;
-    setPageStatus("Insights could not load. Use Refresh insights to try again.");
-    notificationManager.show("Error loading data. Please try again.", "error");
-  } finally {
-    if (baseSignal) {
-      baseSignal.removeEventListener("abort", onBaseAbort);
+    for (const button of root.querySelectorAll("[data-recap-range]")) {
+      const days = { today: 1, "last-week": 7, "last-month": 30 }[
+        button.dataset.recapRange
+      ];
+      button.setAttribute(
+        "aria-pressed",
+        String(range.end === range.asOf && days === span)
+      );
     }
-    if (!activeSignal.aborted) {
-      InsightsState.updateState({ isLoading: false });
-      document.getElementById("insights-content")?.setAttribute("aria-busy", "false");
-      if (currentDataController?.signal === activeSignal) {
-        currentDataController = null;
+    content.setAttribute("aria-busy", "true");
+    refresh.disabled = true;
+    try {
+      if (
+        !parseCalendarDate(range.start) ||
+        !parseCalendarDate(range.end) ||
+        range.start > range.end
+      ) {
+        setStatus("Choose a valid date range to explore your drives.");
+        return;
+      }
+      const data = await loadAllData(range, active);
+      if (active.aborted) return;
+      const { insights, analytics } = data;
+      if (!insights.total_trips) {
+        content.hidden = true;
+        model = null;
+        resetMap();
+        destroyCharts();
+        setStatus(
+          `No saved trips ${range.imei ? "for the selected vehicle " : ""}on ${dateLabel(range.start, range.end)}. Try another date range.`
+        );
+        return;
+      }
+      setStatus();
+      // Keep focus, expanded places and scroll position on routine refreshes.
+      const signature = JSON.stringify(insights);
+      if (same && signature === lastReport) {
+        if (force) {
+          resetMap();
+          refreshMap = true;
+          void showMap();
+        }
+        return;
+      }
+      resetMap();
+      refreshMap = force;
+      const snapshot = deriveInsightsSnapshot({ ...data, currentRange: range });
+      model = {
+        ...data,
+        snapshot,
+        currentRange: range,
+        view: model?.view ?? defaultView(span),
+        measure: model?.measure ?? "distance",
+        offset: 0,
+      };
+      renderRecap(insights, snapshot, range);
+      renderObservations(insights, snapshot);
+      renderAllStorySections(insights, snapshot);
+      content.hidden = false;
+      updateChart();
+      if (span > 1) renderHours(analytics, snapshot.timeSignature);
+      lastReport = signature;
+      void showMap();
+    } catch (error) {
+      if (active.aborted || isAbortError(error)) return;
+      console.error("Unable to load Insights", error);
+      setStatus(
+        content.hidden
+          ? "Couldn’t load your trips. Try Refresh insights or choose another date range."
+          : "Refresh failed. Showing the last available trip summary."
+      );
+    } finally {
+      if (!active.aborted) {
+        request = null;
+        refresh.disabled = false;
+        content.setAttribute("aria-busy", "false");
       }
     }
   }
-}
 
-function syncViewToggleButtons(activeView) {
-  document.querySelectorAll("[data-view]").forEach((button) => {
-    const isActive = button.dataset.view === activeView;
-    button.classList.toggle("active", isActive);
-    button.setAttribute("aria-pressed", isActive ? "true" : "false");
-  });
-}
-
-function syncRhythmToggleButtons(activeMode) {
-  document.querySelectorAll("[data-rhythm-view]").forEach((button) => {
-    const isActive = button.dataset.rhythmView === activeMode;
-    button.classList.toggle("active", isActive);
-    button.setAttribute("aria-pressed", isActive ? "true" : "false");
-  });
-}
-
-/**
- * Handle toggle button changes
- * @param {Event} e - Click event
- */
-function handleToggleChange(e) {
-  const btn = e.currentTarget;
-
-  if (btn.dataset.view) {
-    const nextView = btn.dataset.view;
-    const updates = { currentView: nextView };
-    if (nextView === "weekly" || nextView === "monthly") {
-      updates.rhythmView = nextView;
-    }
-    InsightsState.updateState(updates);
-
-    syncViewToggleButtons(nextView);
-    syncRhythmToggleButtons(InsightsState.getState().rhythmView);
-
-    InsightsCharts.updateTrendsChart();
-    InsightsStories.updatePeriodStory(
-      InsightsState.getState().rhythmView,
-      InsightsState.getState().currentView
-    );
-    return;
-  }
-
-  if (btn.dataset.rhythmView) {
-    const nextMode = btn.dataset.rhythmView;
-    InsightsState.updateState({ rhythmView: nextMode, currentView: nextMode });
-
-    syncRhythmToggleButtons(nextMode);
-    syncViewToggleButtons(nextMode);
-
-    InsightsCharts.updateTrendsChart();
-    InsightsStories.updatePeriodStory(nextMode, nextMode);
-  }
-}
-
-/**
- * Handle drilldown trigger click to open modal trip list
- * @param {Event} e - Click event
- */
-function handleDrilldownClick(e) {
-  e.preventDefault();
-  e.stopPropagation();
-  const kind = e.currentTarget?.dataset?.drilldown || "trips";
-  loadAndShowTripsForDrilldown(kind);
-}
-
-/**
- * Show loading states for charts
- */
-function showLoadingStates() {
-  document.getElementById("insights-content").hidden = true;
-  document.getElementById("insights-content").setAttribute("aria-busy", "true");
-  setPageStatus("Loading insights…");
-  renderMovementInsights(null);
-  document.getElementById("movement-map-empty").textContent =
-    "Loading street rankings…";
-  document.getElementById("movement-sync-state").textContent =
-    "Loading street rankings…";
-  const trendsLoading = document.getElementById("trends-loading");
-  const trendsChart = document.getElementById("trendsChart");
-
-  if (trendsLoading) {
-    trendsLoading.style.display = "flex";
-  }
-  if (trendsChart) {
-    trendsChart.style.display = "none";
-  }
-}
-
-/**
- * Hide loading states for charts
- */
-function hideLoadingStates() {
-  document.getElementById("insights-content").hidden = false;
-  document.getElementById("insights-content").setAttribute("aria-busy", "false");
-  const trendsLoading = document.getElementById("trends-loading");
-  const trendsChart = document.getElementById("trendsChart");
-
-  if (trendsLoading) {
-    trendsLoading.style.display = "none";
-  }
-  if (trendsChart) {
-    trendsChart.style.display = "block";
-  }
-}
-
-function setPageStatus(message) {
-  const status = document.getElementById("insights-status");
-  status.textContent = message;
-  status.hidden = !message;
-}
-
-/**
- * Start auto-refresh interval
- */
-function startAutoRefresh() {
-  // Clear any existing interval
-  stopAutoRefresh();
-
-  // Refresh data every 5 minutes
-  const intervalId = setInterval(
-    () => {
-      if (!document.hidden) loadAllData();
+  root.addEventListener(
+    "click",
+    (event) => {
+      const button = event.target.closest("button");
+      if (!button || button.disabled) return;
+      const { recapRange, view, measure, page, day, hour, start, end, drilldown } =
+        button.dataset;
+      if (recapRange) {
+        void dateManager.setRange(recapRange);
+      } else if (button.id === "recap-calendar") {
+        event.stopPropagation();
+        byId("date-picker-trigger")?.click();
+      } else if (button === refresh) {
+        void load({ force: true });
+      } else if (button === retry) {
+        refreshMap = true;
+        void showMap();
+      } else if (model && (view || measure || page)) {
+        if (view) {
+          model.view = view;
+          model.offset = 0;
+        }
+        if (measure) model.measure = measure;
+        if (page) model.offset = pageOffset(model.offset, page);
+        updateChart();
+      } else if (day != null || hour != null) {
+        const type = day == null ? "hour" : hour == null ? "day" : "cell";
+        void loadAndShowTripsForTimePeriod(type, Number(hour ?? day), Number(day));
+      } else if (drilldown || start) {
+        void loadAndShowTripsForDrilldown(drilldown, start ? { start, end } : {});
+      }
     },
-    5 * 60 * 1000
+    options
   );
 
-  InsightsState.updateState({ autoRefreshInterval: intervalId });
-}
-
-function stopAutoRefresh() {
-  const state = InsightsState.getState();
-  if (state.autoRefreshInterval) {
-    clearInterval(state.autoRefreshInterval);
-    InsightsState.updateState({ autoRefreshInterval: null });
-  }
+  bindMovementControls(life.signal);
+  streets.addEventListener("toggle", showMap, options);
+  document.addEventListener("filtersApplied", () => void load(), options);
+  document.addEventListener(
+    "historicalTripsUpdated",
+    () => void load({ force: true }),
+    options
+  );
+  document.addEventListener("themeChanged", updateChart, options);
+  interval = setInterval(() => void load({ quiet: true }), 5 * 60 * 1000);
+  await load();
+  return cleanup ? undefined : teardown;
 }

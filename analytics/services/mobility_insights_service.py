@@ -610,9 +610,8 @@ class MobilityInsightsService:
 
         street_name = _normalize_street_name(street_name)
         display_name = _normalize_street_name(display_name)
-        if street_name is None and display_name:
-            # Use the first display-name token when no street field is available.
-            street_name = _normalize_street_name(display_name.split(",")[0])
+        # A generic display name can be a city, POI or house number. Only
+        # explicit street fields are evidence for assigning a road name.
 
         cache_doc = H3StreetLabelCache(
             h3_cell=cell_id,
@@ -1005,7 +1004,7 @@ class MobilityInsightsService:
             return left
         if right:
             return right
-        return "Most driven segment"
+        return "Unnamed segment"
 
     @classmethod
     def _build_map_center(
@@ -1312,7 +1311,7 @@ class MobilityInsightsService:
         return {
             "h3_resolution": H3_RESOLUTION,
             "sample_spacing_m": H3_SAMPLE_SPACING_M,
-            "ranking_note": "Approximate rankings among sampled matched paths. Street names are inferred from nearby map labels; same-name streets are grouped. Distances cover the sampled portions shown, not each entire street.",
+            "ranking_note": "Each trip counts once per label. Nearby map labels are approximate and identical names are grouped. Mileage covers only the sampled stretches.",
             "trip_count": int(summary.get("trip_count") or 0),
             "profiled_trip_count": int(summary.get("profiled_trip_count") or 0),
             "analyzed_trip_count": analyzed_trip_count,

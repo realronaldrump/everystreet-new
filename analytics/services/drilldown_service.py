@@ -3,11 +3,17 @@
 import logging
 from typing import Any, ClassVar
 
-from analytics.services.insight_query import destination_label_expr, insight_query
+from analytics.services.insight_query import (
+    destination_label_expr,
+    insight_query,
+    measured_trips,
+    measurement,
+)
 from db.aggregation import aggregate_to_list
 from db.aggregation_utils import (
     build_trip_duration_fields_stage,
     build_trip_numeric_fields_stage,
+    get_mongo_tz_expr,
 )
 from db.models import Trip
 
@@ -23,6 +29,8 @@ class DrilldownService:
             "distance",
             "duration",
             "fuel",
+            "mpg",
+            "short",
             "top_speed",
             "avg_speed",
             "idle_time",
@@ -35,6 +43,8 @@ class DrilldownService:
         "distance": {"numericDistance": -1, "startTime": -1},
         "duration": {"duration_seconds": -1, "startTime": -1},
         "fuel": {"fuelConsumedValue": -1, "startTime": -1},
+        "mpg": {"fuelConsumedValue": -1, "startTime": -1},
+        "short": {"startTime": -1},
         "top_speed": {"numericMaxSpeed": -1, "startTime": -1},
         "avg_speed": {"avgSpeedValue": -1, "startTime": -1},
         "idle_time": {"idleSeconds": -1, "startTime": -1},
@@ -47,6 +57,7 @@ class DrilldownService:
         kind: str,
         limit: int = 100,
         destination: str | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """
         Get a list of trips for a drill-down modal.
@@ -62,16 +73,8 @@ class DrilldownService:
 
         limit = max(1, min(int(limit or 100), 500))
 
-        # Extra match constraints depending on the drilldown kind.
-        extra_match: dict[str, Any] = {}
-        if kind == "hard_braking":
-            extra_match["hardBrakingCounts"] = {"$gt": 0}
-
-        sort_spec = DrilldownService.SORT_BY_KIND.get(kind, {"startTime": -1})
-
+        sort_spec = {**DrilldownService.SORT_BY_KIND[kind], "transactionId": 1}
         match_query = dict(query)
-        if extra_match:
-            match_query.update(extra_match)
         if destination is not None:
             match_query["$expr"] = {
                 "$and": [
@@ -80,11 +83,19 @@ class DrilldownService:
                 ]
             }
 
+        numeric = build_trip_numeric_fields_stage()
+        numeric["$addFields"].update(
+            numericDistance=measurement("distance"),
+            fuelConsumedValue=measurement("fuelConsumed"),
+        )
+        filters = measured_trips(kind)
         pipeline = [
             {"$match": match_query},
-            build_trip_numeric_fields_stage(),
+            numeric,
             build_trip_duration_fields_stage(include_day_key=False),
+            *([{"$match": filters}] if filters else []),
             {"$sort": sort_spec},
+            {"$skip": max(0, offset)},
             {"$limit": limit},
             {
                 "$project": {
@@ -93,17 +104,17 @@ class DrilldownService:
                     "startTime": 1,
                     "endTime": 1,
                     "duration": "$duration_seconds",
-                    "distance": 1,
-                    "startLocation": 1,
-                    "destination": 1,
+                    "distance": "$numericDistance",
+                    "startLocation": destination_label_expr("startLocation"),
+                    "destination": destination_label_expr(),
                     "maxSpeed": 1,
                     "avgSpeed": 1,
                     "hardBrakingCounts": 1,
                     "hardAccelerationCounts": 1,
                     "totalIdleDuration": "$totalIdleDuration",
-                    "fuelConsumed": 1,
+                    "fuelConsumed": "$fuelConsumedValue",
                     "timeZone": 1,
-                    "startTimeZone": 1,
+                    "startTimeZone": get_mongo_tz_expr(),
                 },
             },
         ]

@@ -72,7 +72,10 @@ async def test_chart_distances_use_numeric_nonnegative_values(monkeypatch):
     await TripAnalyticsService.get_trip_analytics({})
     pipeline = aggregate.call_args.args[1]
     assert (
-        pipeline[1]["$addFields"]["numericDistance"]["$convert"]["input"] == "$distance"
+        pipeline[1]["$addFields"]["numericDistance"]["$let"]["vars"]["n"]["$convert"][
+            "input"
+        ]
+        == "$distance"
     )
     assert pipeline[2]["$group"]["totalDistance"] == {
         "$sum": {"$max": [0, "$numericDistance"]}
@@ -87,3 +90,26 @@ def test_insight_query_preserves_range_and_enforces_population():
         "invalid": {"$ne": True},
         "inactive": {"$ne": True},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "filters"),
+    [
+        ("mpg", {"numericDistance": {"$gte": 0}, "fuelConsumedValue": {"$gt": 0}}),
+        ("short", {"numericDistance": {"$gte": 0, "$lt": 5}}),
+        ("fuel", {"fuelConsumedValue": {"$gt": 0}}),
+        ("duration", {"duration_seconds": {"$gt": 0}}),
+    ],
+)
+async def test_measurement_filters_precede_paging(monkeypatch, kind, filters):
+    aggregate = AsyncMock(return_value=[])
+    monkeypatch.setattr(
+        "analytics.services.drilldown_service.aggregate_to_list", aggregate
+    )
+    await DrilldownService.get_drilldown_trips({"imei": "test"}, kind, 26, offset=25)
+    pipeline = aggregate.call_args.args[1]
+    assert pipeline[0]["$match"]["imei"] == "test"
+    assert pipeline[3] == {"$match": filters}
+    assert pipeline[4]["$sort"]["transactionId"] == 1
+    assert pipeline[5:7] == [{"$skip": 25}, {"$limit": 26}]

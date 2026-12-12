@@ -3,10 +3,9 @@
 import logging
 from typing import Any
 
-from analytics.services.insight_query import insight_query
+from analytics.services.insight_query import insight_query, measurement
 from db.aggregation import aggregate_to_list
 from db.aggregation_utils import (
-    build_trip_numeric_fields_stage,
     build_trip_time_group_id,
     get_mongo_tz_expr,
 )
@@ -35,7 +34,7 @@ class TripAnalyticsService:
 
         pipeline = [
             {"$match": query},
-            build_trip_numeric_fields_stage(),
+            {"$addFields": {"numericDistance": measurement("distance")}},
             {
                 "$group": {
                     "_id": build_trip_time_group_id(
@@ -44,13 +43,20 @@ class TripAnalyticsService:
                     ),
                     "totalDistance": {"$sum": {"$max": [0, "$numericDistance"]}},
                     "tripCount": {"$sum": 1},
+                    "distanceCount": {
+                        "$sum": {"$cond": [{"$gte": ["$numericDistance", 0]}, 1, 0]}
+                    },
                 },
             },
         ]
 
         results = await aggregate_to_list(Trip, pipeline)
 
-        # Organize data by different dimensions
+        return TripAnalyticsService.organize_patterns(results)
+
+    @staticmethod
+    def organize_patterns(results: list[dict[str, Any]]) -> dict[str, Any]:
+        """Format the same local start buckets for both analytics endpoints."""
         daily_list = TripAnalyticsService._organize_daily_data(results)
         hourly_list = TripAnalyticsService._organize_hourly_data(results)
         weekday_list = TripAnalyticsService._organize_weekday_data(results)
@@ -78,13 +84,11 @@ class TripAnalyticsService:
         for r in results:
             date_key = r["_id"]["date"]
             if date_key not in daily_data:
-                daily_data[date_key] = {"distance": 0, "count": 0}
+                daily_data[date_key] = {"distance": 0, "count": 0, "distance_count": 0}
             daily_data[date_key]["distance"] += r["totalDistance"]
             daily_data[date_key]["count"] += r["tripCount"]
-        return [
-            {"date": d, "distance": v["distance"], "count": v["count"]}
-            for d, v in sorted(daily_data.items())
-        ]
+            daily_data[date_key]["distance_count"] += r["distanceCount"]
+        return [{"date": d, **v} for d, v in sorted(daily_data.items())]
 
     @staticmethod
     def _organize_hourly_data(results: list[dict[str, Any]]) -> list[dict[str, Any]]:

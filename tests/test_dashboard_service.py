@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -9,99 +9,75 @@ from db.aggregation_utils import build_mongo_tz_valid_expr
 
 
 @pytest.mark.asyncio
-async def test_get_driving_insights_skips_placeholder_destination_labels(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    aggregate_results = [
-        [
+async def test_get_driving_insights_uses_one_population(monkeypatch):
+    aggregate = AsyncMock(
+        return_value=[
             {
-                "total_trips": 740,
-                "total_distance": 10234.5,
-            },
-        ],
-        [
-            {
-                "_id": None,
-                "visits": 690,
-                "distance": 8120,
-                "total_duration": 40,
-                "last_visit": datetime(2026, 2, 1, tzinfo=UTC),
-            },
-            {
-                "_id": "Office",
-                "visits": 37,
-                "distance": 540,
-                "total_duration": 20,
-                "last_visit": datetime(2026, 2, 2, tzinfo=UTC),
-                "isCustomPlace": True,
-            },
-            {
-                "_id": {"formatted_address": "123 Main St"},
-                "visits": 29,
-                "distance": 410,
-                "total_duration": 18,
-                "last_visit": datetime(2026, 2, 3, tzinfo=UTC),
-            },
-            {
-                "_id": "None",
-                "visits": 28,
-                "distance": 390,
-                "total_duration": 11,
-                "last_visit": datetime(2026, 2, 4, tzinfo=UTC),
-            },
-        ],
-        [],
-    ]
-    call_index = {"value": 0}
-
-    async def fake_aggregate_to_list(*_args, **_kwargs):
-        result = aggregate_results[call_index["value"]]
-        call_index["value"] += 1
-        return result
-
-    async def fake_mobility_insights(_query):
-        return {"trip_count": 0, "hex_cells": []}
-
-    monkeypatch.setattr(
-        "analytics.services.dashboard_service.aggregate_to_list",
-        fake_aggregate_to_list,
+                "totals": [{"total_trips": 4, "distances": [10, 4, None, 0]}],
+                "destinations": [
+                    {
+                        "_id": "Office",
+                        "visits": 2,
+                        "visit_days": 1,
+                        "distance": 4,
+                        "distance_count": 2,
+                        "total_duration": 120,
+                        "isCustomPlace": True,
+                    },
+                    {
+                        "_id": "123 Main St",
+                        "visits": 1,
+                        "visit_days": 1,
+                        "distance": 10,
+                        "distance_count": 1,
+                        "total_duration": 20,
+                    },
+                ],
+                "starts": [
+                    {
+                        "_id": {"date": "2026-09-07", "dayOfWeek": 2, "hour": 8},
+                        "tripCount": 2,
+                        "totalDistance": 4,
+                        "distanceCount": 1,
+                        "duration": 120,
+                    },
+                    {
+                        "_id": {"date": "2026-09-07", "dayOfWeek": 2, "hour": 9},
+                        "tripCount": 2,
+                        "totalDistance": 10,
+                        "distanceCount": 2,
+                        "duration": 20,
+                    },
+                ],
+            }
+        ]
     )
     monkeypatch.setattr(
-        "analytics.services.dashboard_service.MobilityInsightsService.get_mobility_insights",
-        fake_mobility_insights,
+        "analytics.services.dashboard_service.aggregate_to_list", aggregate
     )
-
-    result = await DashboardService.get_driving_insights({})
-
+    result = await DashboardService.get_driving_insights(
+        {}, include_movement=False, include_patterns=True
+    )
+    aggregate.assert_awaited_once()
     assert result["most_visited"]["location"] == "Office"
-    assert result["most_visited"]["count"] == 37
+    assert result["most_visited"]["count"] == 2
     assert result["most_visited"]["isCustomPlace"] is True
-    assert [row["location"] for row in result["top_destinations"]] == [
-        "Office",
-        "123 Main St",
+    assert result["median_distance"] == 4
+    assert result["distance_count"] == 3
+    assert "distances" not in result
+    assert result["patterns"]["daily_distances"] == [
+        {"date": "2026-09-07", "distance": 14, "count": 4, "distance_count": 3}
     ]
+    assert result["records"]["max_day_duration"]["duration_seconds"] == 140
 
 
 @pytest.mark.asyncio
 async def test_get_driving_insights_movement_default_includes_metric_basis(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    aggregate_results = [
-        [
-            {
-                "total_trips": 2,
-                "total_distance": 24.5,
-            },
-        ],
-        [],
-        [],
-    ]
-    call_index = {"value": 0}
-
-    async def fake_aggregate_to_list(*_args, **_kwargs):
-        result = aggregate_results[call_index["value"]]
-        call_index["value"] += 1
-        return result
+    fake_aggregate_to_list = AsyncMock(
+        return_value=[{"totals": [{"total_trips": 2, "total_distance": 24.5}]}]
+    )
 
     async def failing_mobility(_query):
         msg = "mobility failed"
@@ -146,12 +122,12 @@ async def test_get_driving_insights_pairs_fuel_and_distance_for_mpg(
 
     await DashboardService.get_driving_insights({}, include_movement=False)
 
-    group = pipelines[0][2]["$group"]
+    group = pipelines[0][2]["$facet"]["totals"][0]["$group"]
     fuel_condition = group["fuel_consumed_for_mpg"]["$sum"]["$cond"][0]
     distance_condition = group["fuel_distance"]["$sum"]["$cond"][0]
     assert fuel_condition == distance_condition
-    assert group["fuel_consumed_for_mpg"]["$sum"]["$cond"][1] == "$insightFuel"
-    assert group["fuel_distance"]["$sum"]["$cond"][1] == "$insightDistance"
+    assert group["fuel_consumed_for_mpg"]["$sum"]["$cond"][1] == "$fuel"
+    assert group["fuel_distance"]["$sum"]["$cond"][1] == "$distance"
 
 
 @pytest.mark.asyncio

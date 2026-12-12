@@ -145,7 +145,7 @@ function getEntityLabel(item, mode) {
 }
 
 function getTimesDriven(item) {
-  return asNumber(item?.times_driven || item?.traversals);
+  return asNumber(item?.trip_count);
 }
 
 function getEntityBySelection(payload, selection) {
@@ -185,6 +185,7 @@ function updateRankSelectionState() {
       selectedEntity?.type === "streets" && selectedEntity?.key === key;
     const isHovered = hoveredEntity?.type === "streets" && hoveredEntity?.key === key;
     button.classList.toggle("is-active", Boolean(isSelected));
+    button.setAttribute("aria-pressed", String(isSelected));
     button.classList.toggle("is-hover", Boolean(isHovered));
   });
 
@@ -197,6 +198,7 @@ function updateRankSelectionState() {
       selectedEntity?.type === "segments" && selectedEntity?.key === key;
     const isHovered = hoveredEntity?.type === "segments" && hoveredEntity?.key === key;
     button.classList.toggle("is-active", Boolean(isSelected));
+    button.setAttribute("aria-pressed", String(isSelected));
     button.classList.toggle("is-hover", Boolean(isHovered));
   });
 }
@@ -206,16 +208,14 @@ function updateSummaryPills(payload) {
   const featureCountEl = document.getElementById("movement-feature-count");
   const syncStateEl = document.getElementById("movement-sync-state");
 
-  const analyzed = asNumber(
-    payload?.analyzed_trip_count || payload?.profiled_trip_count
-  );
+  const analyzed = asNumber(payload?.analyzed_trip_count);
   const totalTrips = asNumber(payload?.trip_count);
   const streets = getModeItems(payload, "streets").length;
   const segments = getModeItems(payload, "segments").length;
   const warnings = Array.isArray(payload?.validation?.warnings)
     ? payload.validation.warnings.length
     : 0;
-  const synced = asNumber(payload?.synced_trips_this_request);
+
   const pending = asNumber(payload?.pending_trip_sync_count);
   const note = document.getElementById("movement-method-note");
   if (note)
@@ -226,30 +226,28 @@ function updateSummaryPills(payload) {
   if (tripCountEl) {
     if (analyzed <= 0) {
       if (totalTrips > 0) {
-        tripCountEl.textContent = `${formatInt(totalTrips)} matched trips found, no movement geometry ready yet`;
+        tripCountEl.textContent = `${formatInt(totalTrips)} matched trips awaiting analysis`;
       } else {
         tripCountEl.textContent = "No matched trips in this range";
       }
     } else {
       tripCountEl.textContent = payload?.total_historical_trips
-        ? `Matched paths analyzed for ${formatInt(analyzed)} of ${formatInt(payload.total_historical_trips)} trips`
+        ? `Routes analyzed for ${formatInt(analyzed)} of ${pluralize(payload.total_historical_trips, "trip")}`
         : `Analyzed ${pluralize(analyzed, "matched trip")}`;
     }
   }
 
   if (featureCountEl) {
-    featureCountEl.textContent = `${formatInt(streets)} streets + ${formatInt(segments)} segments shown`;
+    featureCountEl.textContent = `${pluralize(streets, "street label")} and ${pluralize(segments, "segment")} mapped`;
   }
 
   if (syncStateEl) {
     if (pending > 0) {
       syncStateEl.textContent = `Partial data · ${formatInt(pending)} matched trips awaiting analysis`;
-    } else if (synced > 0) {
-      syncStateEl.textContent = `Updated with ${pluralize(synced, "trip")}`;
     } else if (warnings > 0) {
       syncStateEl.textContent = `${pluralize(warnings, "geometry warning")}`;
     } else {
-      syncStateEl.textContent = "Matched trip geometry only";
+      syncStateEl.textContent = "";
     }
   }
 }
@@ -265,7 +263,7 @@ function updateMovementCaption(payload) {
   );
   if (geometrySource === "matchedGps") {
     caption.textContent =
-      "Line thickness reflects distinct trips. Select a line or ranked item for details.";
+      "Thicker lines mean more trips. Choose a line or name to highlight it.";
     return;
   }
 
@@ -281,8 +279,7 @@ function renderDetailPanel(payload) {
 
   const selected = getEntityBySelection(payload, selectedEntity);
   if (!selected) {
-    panel.innerHTML =
-      '<div class="movement-detail-empty">Select a street or segment to see trips and sampled distance.</div>';
+    panel.innerHTML = "";
     return;
   }
 
@@ -517,8 +514,8 @@ function getTooltip(info) {
     html: `
       <div>
         <strong>${escapeHtml(object.label || "Street")}</strong><br />
-        ${escapeHtml(formatTimesDriven(object.timesDriven))}<br />
-        ${escapeHtml(formatMiles(object.distanceMiles))}
+        ${escapeHtml(formatTimesDriven(object.tripCount))}<br />
+        ${escapeHtml(formatMiles(object.distanceMiles))} sampled
       </div>
     `,
     style: getTooltipStyle(),
@@ -565,22 +562,30 @@ function fitMapToPoints(points) {
     return;
   }
 
-  const lons = points.map((point) => Number(point[0]));
-  const lats = points.map((point) => Number(point[1]));
-  const west = Math.min(...lons);
-  const east = Math.max(...lons);
-  const south = Math.min(...lats);
-  const north = Math.max(...lats);
+  let west = Infinity;
+  let east = -Infinity;
+  let south = Infinity;
+  let north = -Infinity;
+  for (const [lon, lat] of points) {
+    west = Math.min(west, lon);
+    east = Math.max(east, lon);
+    south = Math.min(south, lat);
+    north = Math.max(north, lat);
+  }
+  const transitionDuration = window.matchMedia?.("(prefers-reduced-motion: reduce)")
+    ?.matches
+    ? 0
+    : 450;
 
   if (points.length === 1 || (west === east && south === north)) {
     movementDeck.setProps({
       initialViewState: {
-        longitude: lons[0],
-        latitude: lats[0],
+        longitude: west,
+        latitude: south,
         zoom: 14,
         pitch: 0,
         bearing: 0,
-        transitionDuration: 650,
+        transitionDuration,
       },
     });
     return;
@@ -606,7 +611,7 @@ function fitMapToPoints(points) {
           zoom: Math.min(16, fitted.zoom),
           pitch: 0,
           bearing: 0,
-          transitionDuration: 650,
+          transitionDuration,
         },
       });
     }
@@ -639,6 +644,9 @@ function applyDeckLayers(payload) {
 
   const deckGlobal = window.deck;
   if (!deckGlobal) {
+    setEmptyState(true);
+    document.getElementById("movement-map-empty").textContent =
+      "Map unavailable. You can still explore the rankings.";
     return;
   }
 
@@ -728,7 +736,7 @@ function applyDeckLayers(payload) {
   if (!movementDeck) {
     movementDeck = new deckGlobal.Deck({
       parent: mapContainer,
-      controller: true,
+      controller: { scrollZoom: false },
       initialViewState,
       views: new deckGlobal.MapView({ repeat: true }),
       getTooltip,
@@ -814,7 +822,8 @@ function handleRankClick(event, type) {
   renderDetailPanel(latestMovementPayload || {});
   if (latestMovementPayload) {
     applyDeckLayers(latestMovementPayload);
-    focusSelectionOnMap(latestMovementPayload);
+    if (selectedEntity) focusSelectionOnMap(latestMovementPayload);
+    else focusModeOnMap(latestMovementPayload);
   }
 }
 
@@ -964,8 +973,13 @@ export function bindMovementControls(signal) {
 
 export function renderMovementInsights(payload) {
   const empty = document.getElementById("movement-map-empty");
-  if (empty) empty.textContent = "No matched street geometry is ready in this range.";
+  if (empty) empty.textContent = "No sampled routes to show for these dates.";
   latestMovementPayload = payload || {};
+  if (!getModeItems(latestMovementPayload, activePanel).length) {
+    activePanel = getModeItems(latestMovementPayload, "streets").length
+      ? "streets"
+      : "segments";
+  }
   resetVisibleCounts();
   clearSelectionIfMissing(latestMovementPayload);
 
@@ -1004,6 +1018,7 @@ export function renderMovementInsights(payload) {
 
 export function destroyMovementInsights() {
   latestMovementPayload = null;
+  activePanel = "streets";
   selectedEntity = null;
   hoveredEntity = null;
   resetVisibleCounts();

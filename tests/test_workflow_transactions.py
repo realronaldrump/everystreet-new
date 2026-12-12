@@ -143,6 +143,110 @@ async def area_and_trip(workflow_db, monkeypatch):
     return area, trip, segment_id
 
 
+async def test_insight_recap_handles_partial_measurements_and_local_days(workflow_db):
+    from analytics.services.dashboard_service import DashboardService
+    from analytics.services.drilldown_service import DrilldownService
+    from analytics.services.time_analytics_service import TimeAnalyticsService
+    from core.trip_query_spec import TripQuerySpec
+
+    base = {
+        "source": "bouncie",
+        "imei": "one",
+        "startTime": datetime(2026, 9, 8, 5, 50, tzinfo=UTC),
+        "endTime": datetime(2026, 9, 8, 6, 10, tzinfo=UTC),
+        "startTimeZone": "-0600",
+        "endTimeZone": "-0600",
+        "startLocation": {"name": "Start"},
+        "destination": {"formattedAddress": " N/A ", "name": " Home "},
+    }
+    samples = [
+        ("4", "0.5"),
+        (5, None),
+        (0, 0),
+        (None, 1),
+        (-3, 0.5),
+        ("bad", -1),
+        (False, None),
+        (9, 0.5),
+    ]
+    rows = [
+        {
+            **base,
+            "transactionId": f"trip-{index}",
+            "distance": distance,
+            "fuelConsumed": fuel,
+        }
+        for index, (distance, fuel) in enumerate(samples)
+    ]
+    rows[2]["endTime"] = None
+    rows[3]["destination"] = "undefined"
+    rows[4]["destination"] = None
+    rows[5]["destination"] = {"formatted_address": " ", "label": "null"}
+    await workflow_db.trips.insert_many(
+        [
+            *rows,
+            {**rows[0], "transactionId": "other", "imei": "two"},
+            {**rows[0], "transactionId": "next", "startTimeZone": "UTC"},
+        ]
+    )
+    query = TripQuerySpec(
+        start_date="2026-09-07", end_date="2026-09-07", imei="one"
+    ).to_mongo_query()
+    report = await DashboardService.get_driving_insights(
+        query, include_patterns=True, day_log=True, include_movement=False
+    )
+    assert report["total_trips"] == len(report["day_log"]) == 8
+    assert report["day_log"][0]["origin"] == "Start"
+    assert report["duration_count"] == 7
+    assert report["total_duration_seconds"] == 8400
+    assert report["distance_count"] == 4
+    assert (
+        report["total_distance"]
+        == report["records"]["max_day_distance"]["distance"]
+        == 18
+    )
+    assert report["median_distance"] == 4.5
+    assert report["short_trip_count"] == 2
+    assert report["short_distance"] == 4
+    assert report["fuel_distance"] == 13
+    assert report["fuel_consumed_for_mpg"] == 1
+    assert report["total_fuel_consumed"] == 2.5
+    assert report["reported_fuel_count"] == 4
+    assert report["fuel_trip_count"] == 2
+    assert report["records"]["longest_trip"]["transactionId"] == "trip-7"
+    assert report["patterns"]["daily_distances"] == [
+        {"date": "2026-09-07", "count": 8, "distance": 18, "distance_count": 4}
+    ]
+    assert report["patterns"]["time_distribution"] == [{"hour": 23, "count": 8}]
+    assert len(report["top_destinations"]) == 1
+    place = report["top_destinations"][0]
+    assert (
+        place["location"],
+        place["visits"],
+        place["visit_days"],
+        place["last_start_date"],
+    ) == ("Home", 5, 1, "2026-09-07")
+    for kind, count in [
+        ("mpg", 2),
+        ("fuel", 4),
+        ("duration", 7),
+        ("distance", 4),
+        ("short", 2),
+    ]:
+        trips = await DrilldownService.get_drilldown_trips(query, kind)
+        assert len(trips) == count
+    page = await TimeAnalyticsService.get_time_period_trips(
+        query, "cell", 23, day_value=1, offset=2, limit=2
+    )
+    assert [trip["transactionId"] for trip in page] == ["trip-2", "trip-3"]
+    empty = await DashboardService.get_driving_insights(
+        {"imei": "absent"}, include_movement=False, include_patterns=True
+    )
+    assert empty["total_trips"] == 0
+    assert empty["median_distance"] is None
+    assert empty["patterns"]["daily_distances"] == []
+
+
 async def test_failed_event_write_rolls_back_streets_and_totals(
     area_and_trip, monkeypatch
 ):
