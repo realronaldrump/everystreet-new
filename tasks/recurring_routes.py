@@ -7,7 +7,10 @@ from typing import Any
 
 from core.redis import get_shared_redis
 from db.models import TaskHistory, Trip
-from recurring_routes.models import BuildRecurringRoutesRequest
+from recurring_routes.models import (
+    ROUTE_BUILD_TIMEOUT_SECONDS,
+    BuildRecurringRoutesRequest,
+)
 from recurring_routes.services.builder import RecurringRoutesBuilder
 from tasks.ops import run_task_with_history
 
@@ -30,7 +33,9 @@ async def build_recurring_routes(
     builder = RecurringRoutesBuilder()
 
     redis = await get_shared_redis()
-    lock = redis.lock("locks:recurring_routes", timeout=31 * 60)
+    lock = redis.lock(
+        "locks:recurring_routes", timeout=ROUTE_BUILD_TIMEOUT_SECONDS + 60
+    )
     if not await lock.acquire(blocking=False):
         return {"status": "skipped", "reason": "build_in_progress"}
     try:

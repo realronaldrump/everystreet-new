@@ -320,6 +320,7 @@ async def load(dataset, area_id, region_id, low, high, tz):
 
 
 async def relate(rows, joins, tz):
+    unmatched = {}
     for relation in dict.fromkeys(joins):
         if not rows:
             break
@@ -352,6 +353,9 @@ async def relate(rows, joins, tz):
         if len(rows) * (len(rows[0]) + len(names)) > 6000000:
             raise ValueError("Narrow the date window for these joins")
         prefixed = {key: relation + "." + key for key in names}
+        unmatched[relation] = sum(
+            row.get(key) is not None and row[key] not in lookup for row in rows
+        )
         for row in rows:
             target = lookup.get(row.get(key), {})
             row.update({name: target.get(field) for field, name in prefixed.items()})
@@ -368,6 +372,7 @@ async def relate(rows, joins, tz):
                         and isinstance(typical, int | float)
                         else None
                     )
+    return unmatched
 
 
 async def query_data(
@@ -376,7 +381,12 @@ async def query_data(
     low, high = bounds(start, end, timezone)
     tz = zone(timezone)
     rows, context = await load(dataset, area_id, region_id, low, high, tz)
-    await relate(rows, plan.joins, tz)
+    unmatched = await relate(rows, plan.joins, tz)
+    if unmatched:
+        context["unmatched_references"] = unmatched
+        context["join_policy"] = (
+            "All source rows retained. Joined trips exclude invalid and inactive records. Joined routes are active templates."
+        )
     try:
         result = await asyncio.to_thread(execute, rows, plan, offset, limit)
     except (TypeError, OverflowError) as exc:

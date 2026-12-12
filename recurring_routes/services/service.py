@@ -17,11 +17,31 @@ from core.serialization import serialize_datetime
 from core.spatial import GeometryService
 from core.trip_query_spec import apply_trip_record_filters
 from core.trip_source_policy import enforce_bouncie_source
-from db.models import Place, RecurringRoute, Trip
+from db.models import Job, Place, RecurringRoute, Trip
+from recurring_routes.models import ROUTE_BUILD_TIMEOUT_SECONDS
 from recurring_routes.services.fingerprint import extract_display_label
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _PLACE_POINT_TOLERANCE_METERS = 120.0
+
+
+async def active_route_build() -> Job | None:
+    """Ignore abandoned jobs older than the worker's maximum allowed runtime."""
+    cutoff = datetime.now(UTC) - timedelta(seconds=ROUTE_BUILD_TIMEOUT_SECONDS)
+    return (
+        await Job.find(
+            {
+                "job_type": "recurring_routes_build",
+                "status": {"$in": ["queued", "pending", "running"]},
+                "$or": [
+                    {"updated_at": {"$gte": cutoff}},
+                    {"created_at": {"$gte": cutoff}},
+                ],
+            }
+        )
+        .sort("-created_at")
+        .first_or_none()
+    )
 
 
 def _to_utc_datetime(value: Any) -> datetime | None:

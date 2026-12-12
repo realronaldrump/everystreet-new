@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
+ROUTE_BUILD_TIMEOUT_SECONDS = 30 * 60
+
 
 class BuildRecurringRoutesRequest(BaseModel):
     algorithm_version: int = 2

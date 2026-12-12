@@ -14,6 +14,7 @@ from geo_coverage.services.geo_coverage_service import (
     recalculate as recalculate_geo_coverage,
 )
 from recurring_routes.models import BuildRecurringRoutesRequest
+from recurring_routes.services.service import active_route_build
 from street_coverage.ingestion import backfill_area
 from tasks.ops import enqueue_task
 from trips.services.trip_map_geometry import bbox_for_coords
@@ -98,12 +99,7 @@ class InactiveTripService:
     @classmethod
     async def queue_recurring_routes_refresh(cls) -> dict[str, Any]:
         """Ensure recurring-route aggregates are rebuilt after trip activity changes."""
-        active_job = await Job.find_one(
-            {
-                "job_type": "recurring_routes_build",
-                "status": {"$in": list(_ACTIVE_JOB_STATUSES)},
-            },
-        )
+        active_job = await active_route_build()
         if active_job:
             return {
                 "status": "already_running",

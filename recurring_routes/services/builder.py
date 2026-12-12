@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from beanie import PydanticObjectId
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.casting import safe_float
 from core.jobs import JobHandle, create_job, find_job
@@ -51,6 +51,7 @@ _BULK_ASSIGNMENT_ROUTE_BATCH_SIZE = 20
 
 
 class TripRouteBuildProjection(BaseModel):
+    id: PydanticObjectId = Field(alias="_id")
     transactionId: str | None = None
     imei: str | None = None
     startTime: datetime | None = None
@@ -188,9 +189,13 @@ def _collect_geometry_points(value: Any) -> list[list[float]]:
     def visit(node: Any) -> None:
         if not isinstance(node, list):
             return
-        if len(node) >= 2 and isinstance(node[0], int | float) and isinstance(
-            node[1],
-            int | float,
+        if (
+            len(node) >= 2
+            and isinstance(node[0], int | float)
+            and isinstance(
+                node[1],
+                int | float,
+            )
         ):
             valid, pair = GeometryService.validate_coordinate_pair(node)
             if valid and pair:
@@ -627,9 +632,7 @@ def _endpoint_key_options(
     if cell:
         x, y = cell
         keys.extend(
-            f"c:{x + dx}:{y + dy}"
-            for dx in range(-1, 2)
-            for dy in range(-1, 2)
+            f"c:{x + dx}:{y + dy}" for dx in range(-1, 2) for dy in range(-1, 2)
         )
     return keys or ["unknown"]
 
@@ -977,7 +980,7 @@ class RecurringRoutesBuilder:
                         "max_speed_max": None,
                         "first_start_time": None,
                         "last_start_time": None,
-                        "rep_trip_id": None,
+                        "rep_trip_id": transaction_id,
                         "rep_start_time": None,
                         "rep_geometry": None,
                         "rep_preview": None,
@@ -987,7 +990,9 @@ class RecurringRoutesBuilder:
                     }
                     groups[route_key] = group
 
-                group["trip_ids"].append(transaction_id)
+                # Both assignment passes use Mongo's indexed primary key.
+                # The public representative remains a Bouncie transaction ID.
+                group["trip_ids"].append(trip.id)
 
                 imei = trip_dict.get("imei")
                 if isinstance(imei, str) and imei.strip():
@@ -1164,8 +1169,7 @@ class RecurringRoutesBuilder:
                     }
 
                 group = groups[key]
-                trip_ids: list[str] = list(group.get("trip_ids") or [])
-                trip_count = len(trip_ids)
+                trip_count = _group_trip_count(group)
 
                 start_place_id = _best_place_id(
                     group.get("start_place_ids") or Counter(),
@@ -1205,9 +1209,7 @@ class RecurringRoutesBuilder:
                 cost_avg = _avg(group.get("costs") or [])
                 max_speed_max = group.get("max_speed_max")
 
-                rep_trip_id = group.get("rep_trip_id") or (
-                    trip_ids[-1] if trip_ids else None
-                )
+                rep_trip_id = group["rep_trip_id"]
                 rep_geom = group.get("rep_geometry")
                 preview = group.get("rep_preview")
                 if preview is None and rep_geom:
@@ -1385,7 +1387,7 @@ class RecurringRoutesBuilder:
                     chunk = trip_ids[start : start + chunk_size]
                     staging_updates.append(
                         (
-                            enforce_bouncie_source({"transactionId": {"$in": chunk}}),
+                            enforce_bouncie_source({"_id": {"$in": chunk}}),
                             {
                                 "$set": {
                                     "recurringRoutePendingRouteId": route_id,
@@ -1405,8 +1407,7 @@ class RecurringRoutesBuilder:
                     await handle.update(
                         progress=pct,
                         message=(
-                            "Staging trip assignments... "
-                            f"({idx}/{len(eligible_keys)})"
+                            f"Staging trip assignments... ({idx}/{len(eligible_keys)})"
                         ),
                         metadata_patch={"trips_staged": staged},
                     )
@@ -1436,7 +1437,7 @@ class RecurringRoutesBuilder:
                         (
                             enforce_bouncie_source(
                                 {
-                                    "transactionId": {"$in": chunk},
+                                    "_id": {"$in": chunk},
                                     "recurringRoutePendingBuildId": assignment_build_id,
                                 },
                             ),
@@ -1463,8 +1464,7 @@ class RecurringRoutesBuilder:
                     await handle.update(
                         progress=pct,
                         message=(
-                            "Finalizing assignments... "
-                            f"({idx}/{len(eligible_keys)})"
+                            f"Finalizing assignments... ({idx}/{len(eligible_keys)})"
                         ),
                         metadata_patch={"trips_assigned": assigned},
                     )

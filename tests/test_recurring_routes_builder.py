@@ -395,3 +395,49 @@ async def test_builder_preserves_custom_fields_when_route_key_changes(
     assert refreshed.color == "#00aa88"
     assert refreshed.is_pinned is True
     assert refreshed.is_hidden is True
+
+
+@pytest.mark.asyncio
+async def test_stalled_route_job_does_not_block_manual_or_trip_refresh(
+    routes_beanie_db,
+):
+    from recurring_routes.services.service import active_route_build
+
+    past = datetime.now(UTC) - timedelta(days=1)
+    await Job(
+        job_type="recurring_routes_build",
+        status="running",
+        created_at=past,
+        updated_at=past,
+    ).insert()
+    assert await active_route_build() is None
+    current = await Job(job_type="recurring_routes_build", status="running").insert()
+    assert (await active_route_build()).id == current.id
+
+
+@pytest.mark.asyncio
+async def test_assignment_uses_trip_primary_key_and_keeps_public_transaction_id(
+    routes_beanie_db, monkeypatch
+):
+    from recurring_routes.services import builder
+
+    await _insert_trip(
+        transaction_id="public-trip",
+        start_time=datetime.now(UTC),
+        coords=[[1, 1], [1.1, 1.1], [1.2, 1.2]],
+        distance_miles=20,
+        duration_sec=1400,
+    )
+    trip = await Trip.find_one({"transactionId": "public-trip"})
+    writes = []
+    original = builder._bulk_update_many
+
+    async def capture(collection, updates):
+        writes.extend(selector for selector, _ in updates)
+        return await original(collection, updates)
+
+    monkeypatch.setattr(builder, "_bulk_update_many", capture)
+    await RecurringRoutesBuilder().run("indexed", BuildRecurringRoutesRequest())
+    assert len(writes) == 2
+    assert all(w["_id"] == {"$in": [trip.id]} for w in writes)
+    assert (await RecurringRoute.find_one({})).representative_trip_id == "public-trip"

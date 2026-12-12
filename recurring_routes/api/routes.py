@@ -16,7 +16,7 @@ from core.trip_query_spec import apply_trip_record_filters
 from core.trip_source_policy import enforce_bouncie_source
 from db.aggregation import aggregate_to_list
 from db.aggregation_utils import build_trip_duration_fields_stage, get_mongo_tz_expr
-from db.models import Job, Place, RecurringRoute, Trip
+from db.models import Place, RecurringRoute, Trip
 from recurring_routes.models import (
     BuildRecurringRoutesRequest,
     PatchRecurringRouteRequest,
@@ -24,6 +24,7 @@ from recurring_routes.models import (
 from recurring_routes.services.fingerprint import extract_trip_geometry
 from recurring_routes.services.place_pair_analysis import analyze_place_pair
 from recurring_routes.services.service import (
+    active_route_build,
     build_place_link,
     coerce_place_id,
     compute_trips_per_week,
@@ -47,8 +48,6 @@ from trips.serialization import TripSerializer
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-ACTIVE_JOB_STATUSES = {"queued", "pending", "running"}
 
 
 async def _build_route_list_summary(
@@ -90,9 +89,7 @@ async def _build_route_list_summary(
                     "$group": {
                         "_id": "$recurringRouteId",
                         "tripCount": {"$sum": 1},
-                        "totalMiles": {
-                            "$sum": {"$ifNull": ["$validDistance", 0.0]}
-                        },
+                        "totalMiles": {"$sum": {"$ifNull": ["$validDistance", 0.0]}},
                         "distanceTripCount": {
                             "$sum": {
                                 "$cond": [
@@ -122,12 +119,8 @@ async def _build_route_list_summary(
         rows = []
 
     total_trips = sum(int(row.get("tripCount") or 0) for row in rows)
-    distance_trip_count = sum(
-        int(row.get("distanceTripCount") or 0) for row in rows
-    )
-    duration_trip_count = sum(
-        int(row.get("durationTripCount") or 0) for row in rows
-    )
+    distance_trip_count = sum(int(row.get("distanceTripCount") or 0) for row in rows)
+    duration_trip_count = sum(int(row.get("durationTripCount") or 0) for row in rows)
     total_miles = sum(float(row.get("totalMiles") or 0.0) for row in rows)
     total_duration_seconds = sum(
         float(row.get("totalDurationSeconds") or 0.0) for row in rows
@@ -162,9 +155,7 @@ async def _build_route_list_summary(
                 "id": str(most_frequent.id),
                 "name": most_frequent.name
                 or most_frequent.auto_name
-                or (
-                    f"{most_frequent.start_label} to {most_frequent.end_label}"
-                ),
+                or (f"{most_frequent.start_label} to {most_frequent.end_label}"),
                 "trip_count": most_frequent_count,
             }
             if most_frequent is not None
@@ -621,23 +612,13 @@ async def patch_recurring_route(route_id: str, payload: PatchRecurringRouteReque
     }
 
 
-async def _find_active_build_job() -> Job | None:
-    cursor = Job.find(
-        {
-            "job_type": "recurring_routes_build",
-            "status": {"$in": list(ACTIVE_JOB_STATUSES)},
-        },
-    ).sort("-created_at")
-    return await cursor.first_or_none()
-
-
 @router.post("/api/recurring_routes/jobs/build", response_model=dict[str, Any])
 @api_route(logger)
 async def start_recurring_routes_build(
     data: Annotated[dict[str, Any] | None, Body()] = None,
 ):
     """Start a background job to build recurring routes from stored trips."""
-    active = await _find_active_build_job()
+    active = await active_route_build()
     if active and (active.operation_id or active.task_id):
         return {
             "status": "already_running",

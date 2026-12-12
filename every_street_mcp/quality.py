@@ -8,11 +8,17 @@ from db.models import (
     CityVisitedCache,
     CountyVisitedCache,
     CoverageArea,
+    Job,
     RecurringRoute,
     TaskConfig,
     TaskHistory,
     Trip,
 )
+from geo_coverage.services.geo_coverage_service import (
+    GEO_COVERAGE_JOB_TYPE,
+    _is_geo_recalc_job_stale,
+)
+from recurring_routes.services.service import active_route_build
 from tasks.registry import TASK_DEFINITIONS
 
 from .records import read_rows
@@ -82,6 +88,33 @@ async def quality_report():
     disabled = configs.get("__global__", {}).get("config", {}).get("disabled")
     tasks = [task_status(t, configs.get(t, {}), disabled, now) for t in PROCESSORS]
 
+    active = await active_route_build()
+    if active:
+        task = next(row for row in tasks if row["task"] == "build_recurring_routes")
+        task.update(
+            status="running",
+            stage=active.stage,
+            progress=active.progress,
+            started_at=stamp(active.started_at or active.created_at),
+        )
+
+    regional = (
+        await Job.find({"job_type": GEO_COVERAGE_JOB_TYPE})
+        .sort("-created_at")
+        .first_or_none()
+    )
+    if regional:
+        task = next(row for row in tasks if row["task"] == "sync_geo_coverage")
+        if _is_geo_recalc_job_stale(regional, now=now):
+            task.update(status="stalled")
+        elif regional.status in ("running", "pending", "failed"):
+            task.update(status=regional.status)
+        task.update(
+            last_job_status=regional.status,
+            progress=regional.progress,
+            last_progress_at=stamp(regional.updated_at),
+        )
+
     def count_if(condition):
         return {"$sum": {"$cond": [condition, 1, 0]}}
 
@@ -102,6 +135,24 @@ async def quality_report():
                         "$max": {"$cond": ["$recurringRouteId", "$startTime", None]}
                     },
                     "missing_route_id": count_if({"$not": ["$recurringRouteId"]}),
+                    "unassigned_with_line_geometry": count_if(
+                        {
+                            "$and": [
+                                {"$not": ["$recurringRouteId"]},
+                                {
+                                    "$or": [
+                                        {
+                                            "$in": [
+                                                f"${field}.type",
+                                                ["LineString", "MultiLineString"],
+                                            ]
+                                        }
+                                        for field in ("gps", "matchedGps")
+                                    ]
+                                },
+                            ]
+                        }
+                    ),
                     "never_processed_by_route_builder": count_if(
                         {"$not": ["$recurringRouteBuildId"]}
                     ),
@@ -132,6 +183,7 @@ async def quality_report():
                                         "$destinationPlaceName",
                                         "$destinationPlaceId",
                                         "$destination.formatted_address",
+                                        "$destination.formattedAddress",
                                         "$destination.name",
                                         {"$eq": [{"$type": "$destination"}, "string"]},
                                     ]
@@ -176,6 +228,7 @@ async def quality_report():
             data[k] = stamp(v)
     areas = await read_rows(
         CoverageArea,
+        Job,
         {},
         {
             "journal_built_at": 1,
@@ -208,11 +261,17 @@ async def quality_report():
                 cache and all("tripCount" in v for v in cache[field].values())
             ),
         }
-    warnings = [f"{t['task']} {t['status']}" for t in tasks if t["status"] != "current"]
+    warnings = [
+        f"{t['task']} {t['status']}"
+        for t in tasks
+        if t["status"] not in ("current", "running")
+    ]
     if data["unassigned_since_last_assignment"]:
         warnings.append(
             "Latest trips lack route assignments. Check route build time and usable geometry."
         )
+    elif data.get("unassigned_with_line_geometry"):
+        warnings.append("Some line tracks have no route assignment.")
     if data["trips"] and not data["with_samples"]:
         warnings.append("No timestamped historical GPS observations are stored.")
     if data.get("match_errors"):

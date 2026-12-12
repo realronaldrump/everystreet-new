@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import BackgroundTasks, HTTPException, status
-from shapely import STRtree
-from shapely.geometry import Point, shape
+from pydantic import BaseModel
+from shapely import STRtree, prepare
+from shapely.geometry import LineString, Point, shape
 
 from core.date_utils import parse_timestamp
 from core.job_serialization import serialize_job_payload
@@ -37,8 +39,9 @@ logger = logging.getLogger(__name__)
 
 GEO_COVERAGE_JOB_TYPE = "geo_coverage_recalc"
 GEO_RECALC_ACTIVE_STATUSES: set[str] = {"pending", "running"}
+# Progress is written every 100 trips. Expire on inactivity, not elapsed runtime.
 GEO_RECALC_STALE_AFTER_SECONDS = int(
-    os.getenv("GEO_RECALC_STALE_AFTER_SECONDS", str(6 * 60 * 60))
+    os.getenv("GEO_RECALC_STALE_AFTER_SECONDS", str(10 * 60))
 )
 
 _SUPPORTED_GEO_TYPES: set[str] = {"LineString", "MultiLineString", "Point"}
@@ -48,7 +51,15 @@ def _is_supported_geojson_geometry(value: Any) -> bool:
     return isinstance(value, dict) and value.get("type") in _SUPPORTED_GEO_TYPES
 
 
-def _select_trip_geometry(trip: Trip) -> dict[str, Any] | None:
+class _GeometryProjection(BaseModel):
+    transactionId: str | None = None
+    startTime: datetime | None = None
+    endTime: datetime | None = None
+    gps: dict[str, Any] | None = None
+    matchedGps: dict[str, Any] | None = None
+
+
+def _select_trip_geometry(trip: Trip | _GeometryProjection) -> dict[str, Any] | None:
     """
     Return the best geometry for geo coverage processing.
 
@@ -86,32 +97,24 @@ def _record_visit(
 
 
 def miles_inside(geometry, boundary) -> float:
-    """Measure clipped path length, preserving repeated travel over the same edge."""
-    if geometry.geom_type == "Point":
+    """Clip independent path portions so retraced edges keep their multiplicity."""
+    if geometry.geom_type == "Point" or not boundary.intersects(geometry):
         return 0.0
     if boundary.covers(geometry):
         return geodesic_length_meters(geometry) / 1609.344
     if geometry.geom_type == "MultiLineString":
         return sum(miles_inside(line, boundary) for line in geometry.geoms)
-    if geometry.is_simple:
-        clipped = geometry.intersection(boundary)
-        if clipped.geom_type == "GeometryCollection":
-            return (
-                sum(geodesic_length_meters(part) for part in clipped.geoms) / 1609.344
-            )
-        return geodesic_length_meters(clipped) / 1609.344
-    import numpy as np
-    import shapely
-
-    coords = np.asarray(geometry.coords)
-    edges = shapely.linestrings(np.stack((coords[:-1], coords[1:]), axis=1))
-    return (
-        sum(
-            geodesic_length_meters(piece)
-            for piece in shapely.intersection(edges, boundary)
-        )
-        / 1609.344
-    )
+    # Avoid a polygon intersection per GPS edge. Split only non-simple paths,
+    # pruning entire subpaths as soon as they are inside or outside.
+    if len(geometry.coords) > 2 and not geometry.is_simple:
+        middle = len(geometry.coords) // 2
+        return miles_inside(
+            LineString(geometry.coords[: middle + 1]), boundary
+        ) + miles_inside(LineString(geometry.coords[middle:]), boundary)
+    clipped = geometry.intersection(boundary)
+    if clipped.geom_type == "GeometryCollection":
+        return sum(geodesic_length_meters(part) for part in clipped.geoms) / 1609.344
+    return geodesic_length_meters(clipped) / 1609.344
 
 
 def _record_boundary_visits(
@@ -134,6 +137,7 @@ def _record_boundary_visits(
         len(boundary_shapes),
         trip_geometry,
     ):
+        prepare(boundary_shapes[idx])
         if boundary_shapes[idx].intersects(trip_geometry):
             key = boundary_ids[idx]
             _record_visit(visit_map, key, visit_time)
@@ -636,19 +640,14 @@ async def calculate_geo_coverage_task(
             },
         )
 
-        trips_cursor = Trip.find(trip_query)
-        trips_analyzed = 0
-
-        async for trip in trips_cursor:
-            trips_analyzed += 1
-
+        def process_geometry(trip: _GeometryProjection):
             trip_start_time = parse_timestamp(trip.startTime)
             trip_end_time = parse_timestamp(trip.endTime)
             trip_time = trip_start_time or trip_end_time
 
             gps_data = _select_trip_geometry(trip)
             if not gps_data:
-                continue
+                return
 
             try:
                 trip_geom = shape(gps_data)
@@ -706,6 +705,14 @@ async def calculate_geo_coverage_task(
                     trip.transactionId or "unknown",
                     exc,
                 )
+
+        trips_cursor = Trip.find(trip_query).project(_GeometryProjection)
+        trips_analyzed = 0
+        async for trip in trips_cursor:
+            # A long cross-country drive can intersect hundreds of boundaries.
+            # Keep the event loop available for heartbeats and web requests.
+            await asyncio.to_thread(process_geometry, trip)
+            trips_analyzed += 1
 
             if trips_analyzed % 100 == 0:
                 progress = (

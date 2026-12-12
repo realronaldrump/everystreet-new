@@ -356,3 +356,28 @@ async def test_recurring_routes_scheduled_after_changes(monkeypatch):
         == "overdue"
     )
     assert task_status("build_recurring_routes", cfg, False, NOW)["status"] == "current"
+
+
+def test_geographic_mileage_counts_one_visit_on_a_repeated_long_path():
+    from shapely import STRtree
+
+    from geo_coverage.services.geo_coverage_service import _record_boundary_visits
+
+    boundary = box(-1, -1, 1, 1)
+    excursions = LineString([(-2, 0), *([(0, 0), (-2, 0)] * 512)])
+    metrics = {}
+    visits = {}
+    _record_boundary_visits(
+        trip_geometry=excursions,
+        boundary_tree=STRtree([boundary]),
+        boundary_index_lookup={},
+        boundary_shapes=[boundary],
+        boundary_ids=["test"],
+        visit_map=visits,
+        visit_time=NOW,
+        metrics=metrics,
+    )
+    assert metrics["test"]["tripCount"] == 1
+    assert metrics["test"]["miles"] == pytest.approx(
+        1024 * miles_inside(LineString([(-2, 0), (0, 0)]), boundary)
+    )

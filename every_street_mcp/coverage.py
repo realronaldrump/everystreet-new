@@ -6,7 +6,7 @@ from beanie import PydanticObjectId
 
 from core.date_utils import parse_timestamp
 from db.aggregation import aggregate_to_list
-from db.models import CoverageDriveEvent, CoverageJournalEntry, Street
+from db.models import CoverageArea, CoverageDriveEvent, CoverageJournalEntry, Street
 from street_coverage.journal import ensure_journal_rollup
 from street_coverage.matching import MATCHING_VERSION
 
@@ -144,7 +144,12 @@ async def coverage_data(area_id, low, high, tz, *, include_repeats=False):
                     **calendar_fields(when, tz),
                 }
             )
-    if (await ensure_journal_rollup(rollup.area_id)).revision != rollup.revision:
+    current = await CoverageArea.get(rollup.area_id)
+    if (
+        current is None
+        or current.area_version != rollup.area_version
+        or (await ensure_journal_rollup(rollup.area_id)).revision != rollup.revision
+    ):
         raise ValueError(
             "Journal changed during this read. Retry for the latest revision."
         )
@@ -161,6 +166,11 @@ async def coverage_data(area_id, low, high, tz, *, include_repeats=False):
         "area_version": rollup.area_version,
         "journal_revision": rollup.revision,
         "journal_built_at": rollup.built_at.isoformat(),
+        "journal_current": current.journal_status == "ready"
+        and current.journal_revision == rollup.revision,
+        "through_trip_end": rollup.through_trip_endtime.isoformat()
+        if rollup.through_trip_endtime
+        else None,
         "driveable_miles": total,
         "before": snapshot(before),
         "after": snapshot(after),
