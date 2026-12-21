@@ -14,6 +14,8 @@ from db.models import CityBoundary, CityVisitedCache, CountyVisitedCache, Trip
 from geo_coverage.services.geo_coverage_service import (
     _county_fips,
     _extract_stop_points,
+    _GeometryProjection,
+    _select_trip_geometry,
     _valid_boundary_geometry,
     miles_inside,
 )
@@ -157,6 +159,15 @@ def clip_trip(row, boundary):
     }
 
 
+def _clip_batch(rows, boundary):
+    clipped = []
+    for row in rows:
+        track = _select_trip_geometry(_GeometryProjection.model_validate(row))
+        if track:
+            clipped.append(clip_trip({**row, "geometry": track}, boundary))
+    return clipped
+
+
 async def region_trips(geometry):
     boundary = _valid_boundary_geometry(geometry)
     if boundary is None:
@@ -175,18 +186,11 @@ async def region_trips(geometry):
             "$project": {
                 "startTime": 1,
                 "endTime": 1,
-                "geometry": {
-                    "$cond": [
-                        {
-                            "$in": [
-                                "$matchedGps.type",
-                                ["LineString", "Point", "MultiLineString"],
-                            ]
-                        },
-                        "$matchedGps",
-                        "$gps",
-                    ]
-                },
+                "gps": 1,
+                "matchedGps": 1,
+                "matchStatus": 1,
+                "matchConfidence": 1,
+                "matched_at": 1,
             }
         },
         {"$limit": 50001},
@@ -200,9 +204,7 @@ async def region_trips(geometry):
         count += len(batch)
         if count > 50000:
             raise ValueError("Region exceeds the single-query trip limit")
-        clipped = await asyncio.to_thread(
-            lambda items: [clip_trip(row, boundary) for row in items], batch
-        )
+        clipped = await asyncio.to_thread(_clip_batch, batch, boundary)
         rows.extend(row for row in clipped if row)
     return sorted(
         rows, key=lambda r: (r["start_time"] or "", r["trip_id"]), reverse=True

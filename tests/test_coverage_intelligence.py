@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from beanie import init_beanie
 from coverage_helpers import area_with_streets, coverage_database, drive
+
 from db.models import ALL_DOCUMENT_MODELS, CoverageMission
 from street_coverage.intelligence import CoverageIntelligenceService
 from street_coverage.journal import rebuild_journal_rollup
@@ -171,3 +172,70 @@ async def test_mission_completion_is_weighted_by_mileage_not_fragment_count(
     assert len(current.completed_segment_ids) == 19
     assert current.actual_new_miles == pytest.approx(0.19)
     assert current.status == "active"
+
+
+async def test_date_uses_exact_pace_and_waits_for_current_journal(intelligence_db):
+    area, ids = await area_with_streets([0.001] * 4 + [0.1])
+    now = datetime.now(UTC)
+    for sid, days in zip(ids[:4], [4, 12, 24, 39], strict=True):
+        await drive(area, {sid: [[0, 1]]}, now - timedelta(days=days))
+    await rebuild_journal_rollup(area.id)
+    forecast = (await CoverageIntelligenceService.get_intelligence(area.id))["forecast"]
+    # 0.004 mi in 40 calendar days, so the remaining 0.1 mi takes 1,000 days.
+    expected = (now.date() + timedelta(days=1000)).isoformat()
+    assert forecast["expected_completion_date"] == expected
+    assert forecast["paces"][0]["expected_completion_date"] == expected
+    await drive(area, {ids[-1]: [[0, 0.2]]}, now)
+    stale = (await CoverageIntelligenceService.get_intelligence(area.id))["forecast"]
+    assert not stale["available"]
+    assert "updating" in stale["reason"]
+
+
+async def test_mission_uses_the_same_submeter_continuity_as_coverage(intelligence_db):
+    area, ids = await area_with_streets([0.5])
+    now = datetime.now(UTC)
+    await drive(area, {ids[0]: [[0, 0.5]]}, now - timedelta(days=1))
+    mission = CoverageMission(
+        area_id=area.id,
+        area_version=1,
+        journal_revision=1,
+        status="active",
+        target_segment_ids=ids,
+        baseline_intervals={ids[0]: [[0, 0.5]]},
+        target_miles=0.25,
+        started_at=now - timedelta(hours=1),
+    )
+    await mission.insert()
+    await drive(area, {ids[0]: [[0.5005, 1]]}, now)
+    current = await CoverageMission.get(mission.id)
+    assert current.actual_new_miles == pytest.approx(0.25)
+    assert current.completed_segment_ids == ids
+    assert current.actual_coverage_gain == pytest.approx(50)
+
+
+async def test_recommendations_respect_the_actual_requested_duration(
+    intelligence_db, monkeypatch
+):
+    from driving.services.driving_service import DrivingService
+
+    area, ids = await area_with_streets([6, 4])
+
+    async def suggest(*args, **kwargs):
+        return {
+            "suggested_clusters": [
+                {
+                    "total_length_m": 6 * 1609.344,
+                    "distance_to_cluster_m": 0,
+                    "segments": [{"segment_id": ids[0]}],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(DrivingService, "suggest_next_street", suggest)
+    result = await CoverageIntelligenceService.recommend_missions(
+        area.id, preferred_minutes=15
+    )
+    [row] = result["recommendations"]
+    assert row["estimated_duration_minutes"] == 16.4
+    assert not row["within_requested_duration"]
+    assert row["predicted_coverage_gain"] == pytest.approx(60)

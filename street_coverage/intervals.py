@@ -27,6 +27,8 @@ def continuity_tolerance(length_meters: float) -> float:
 def union_intervals(
     intervals: Iterable[Sequence[float]], *, tolerance: float = POSITION_EPSILON
 ) -> list[list[float]]:
+    if not math.isfinite(tolerance) or not 0 <= tolerance < 1:
+        raise ValueError("Interval tolerance must be finite and in [0, 1)")
     ordered = []
     for interval in intervals:
         if len(interval) != 2:
@@ -37,12 +39,14 @@ def union_intervals(
         if start < -POSITION_EPSILON or end > 1 + POSITION_EPSILON:
             raise ValueError("Coverage positions must be between zero and one")
         start, end = max(0.0, start), min(1.0, end)
+        # Endpoint snapping cannot turn a point contact into traveled distance.
+        if end <= start:
+            continue
         if start < tolerance:
             start = 0.0
         if 1 - end < tolerance:
             end = 1.0
-        if end > start:
-            ordered.append([start, end])
+        ordered.append([start, end])
     ordered.sort()
     result: list[list[float]] = []
     for start, end in ordered:
@@ -55,6 +59,13 @@ def union_intervals(
 
 def covered_fraction(intervals: Iterable[Sequence[float]]) -> float:
     return min(1.0, math.fsum(end - start for start, end in union_intervals(intervals)))
+
+
+def coverage_union(intervals, length_miles):
+    """Use the same physical continuity rule for history and proposed drives."""
+    return union_intervals(
+        intervals, tolerance=continuity_tolerance(length_miles * METERS_PER_MILE)
+    )
 
 
 def missing_intervals(intervals: Iterable[Sequence[float]]) -> list[list[float]]:
@@ -95,4 +106,6 @@ def interval_discoveries(timeline, effective, *, tolerance=POSITION_EPSILON):
         for start, end in intersect_intervals(after, missing_intervals(seen)):
             discoveries.append({"start": start, "end": end, "first_driven_at": when})
         seen = after
+        if seen == effective:
+            break
     return discoveries

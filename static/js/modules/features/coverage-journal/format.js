@@ -140,7 +140,6 @@ const WINDOW_TITLES = {
 };
 
 const MIN_PACE_ACTIVE_DAYS = 4;
-const HORIZON_DAYS = 365 * 50;
 
 /** Weekly mileage: two decimals below a mile, so slow paces stay in miles. */
 export function formatPace(milesPerWeek) {
@@ -148,26 +147,15 @@ export function formatPace(milesPerWeek) {
   if (!Number.isFinite(miles)) {
     return "—";
   }
+  if (miles > 0 && miles < 0.005) return "<0.01 mi";
   return `${formatNumber(miles, miles > 0 && miles < 1 ? 2 : 1)} mi`;
 }
 
-/** Finish date (YYYY-MM-DD) at a weekly pace, or null past fifty years. */
-export function finishDate(remainingMiles, milesPerWeek, today) {
-  if (!(remainingMiles > 0)) {
-    return today;
-  }
-  if (!(milesPerWeek > 0)) {
-    return null;
-  }
-  const days = Math.ceil((remainingMiles / milesPerWeek) * 7);
-  return days > HORIZON_DAYS ? null : addDays(today, days);
-}
-
-/** One row per pace window: its weekly miles and the finish it implies. */
-export function paceRows(forecast, remainingMiles, today) {
+/** The server computes each date from unrounded mileage and calendar days. */
+export function paceRows(forecast) {
   return (forecast?.paces || []).map((pace) => {
     const enough = pace.active_days >= MIN_PACE_ACTIVE_DAYS;
-    const finish = enough ? finishDate(remainingMiles, pace.miles_per_week, today) : null;
+    const finish = pace.expected_completion_date;
     let finishLabel = "Too few drives";
     if (enough) {
       finishLabel = finish ? formatDate(finish, "monthShort") : "Over 50 years";

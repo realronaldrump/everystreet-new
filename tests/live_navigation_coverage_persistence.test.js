@@ -87,3 +87,52 @@ test("live interval math rejects perpendicular crossings and preserves gaps", ()
     ]
   );
 });
+
+async function preview(features, fixes) {
+  const original = LiveNavigationAPI.fetchCoverageSegments;
+  const coverage = new LiveNavigationCoverage();
+  try {
+    LiveNavigationAPI.fetchCoverageSegments = async () => ({
+      features: structuredClone(features),
+    });
+    await coverage.loadSegments("area");
+    for (const fix of fixes) coverage.checkSegmentCoverage(fix);
+    return coverage.getCoverageStats();
+  } finally {
+    coverage.destroy();
+    LiveNavigationAPI.fetchCoverageSegments = original;
+  }
+}
+
+test("a previously completed street still beats the untraveled parallel", async () => {
+  const parallel = structuredClone(street);
+  parallel.properties.segment_id = "parallel";
+  for (const point of parallel.geometry.coordinates) point[1] += 0.00006;
+  const fixes = [
+    { lon: -107, lat: 39, timestamp: 1000 },
+    { lon: -106.998, lat: 39, timestamp: 10000 },
+  ];
+  const stats = await preview([street, parallel], fixes);
+  assert.equal(stats.sessionSegments, 1);
+  assert.equal(stats.percentage, 50);
+  const done = structuredClone(street);
+  done.properties.status = "driven";
+  done.properties.intervals = [[0, 1]];
+  assert.equal((await preview([done, parallel], fixes)).sessionIncrease, 0);
+  const middle = fixes.map((fix) => ({ ...fix, lat: 39.00003 }));
+  assert.equal((await preview([street, parallel], middle)).percentage, 0);
+});
+
+test("ISO timestamps, impossible jumps and the raw 25-foot buffer constrain live gains", async () => {
+  for (const [lat, time] of [
+    [39, "2026-09-05T10:05:00Z"],
+    [39, "2026-09-05T10:00:01Z"],
+    [39.0001, "2026-09-05T10:00:15Z"],
+  ]) {
+    const stats = await preview([street], [
+      { lon: -107, lat, timestamp: "2026-09-05T10:00:00Z" },
+      { lon: -106.998, lat, timestamp: time },
+    ]);
+    assert.equal(stats.sessionIncrease, 0);
+  }
+});

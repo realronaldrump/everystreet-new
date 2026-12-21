@@ -31,6 +31,7 @@ test("coverage percentages never print done before an area is finished", () => {
 test("small distances stay visible and slow paces stay in miles", () => {
   assert.equal(formatMiles(0.0623), "329 ft");
   assert.equal(formatMiles(589.7), "589.7 mi");
+  assert.equal(formatPace(0.0003), "<0.01 mi");
   assert.equal(formatPace(0.082), "0.08 mi");
   assert.equal(formatPace(2.43), "2.4 mi");
 });
@@ -119,17 +120,18 @@ test("the outlook names its pace window and says when progress stalled", () => {
 });
 
 test("pace rows give each window's finish or say why there is none", () => {
-  const rows = paceRows(
-    {
-      paces: [
-        { window: "90d", active_days: 0, miles_per_week: 0 },
-        { window: "365d", active_days: 27, miles_per_week: 0.5 },
-        { window: "all", active_days: 457, miles_per_week: 0.001 },
-      ],
-    },
-    52,
-    "2026-09-23"
-  );
+  const rows = paceRows({
+    paces: [
+      { window: "90d", active_days: 0, miles_per_week: 0 },
+      {
+        window: "365d",
+        active_days: 27,
+        miles_per_week: 0.5,
+        expected_completion_date: "2028-09-20",
+      },
+      { window: "all", active_days: 457, miles_per_week: 0.001 },
+    ],
+  });
   assert.deepEqual(
     rows.map((row) => [row.label, row.finish]),
     [

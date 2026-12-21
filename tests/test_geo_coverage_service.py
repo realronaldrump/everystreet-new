@@ -134,9 +134,7 @@ def test_point_trip_records_boundary_visit_as_well_as_stop() -> None:
         visit_time=visit_time,
     )
 
-    assert visits == {
-        "boundary-1": {"firstVisit": visit_time, "lastVisit": visit_time}
-    }
+    assert visits == {"boundary-1": {"firstVisit": visit_time, "lastVisit": visit_time}}
 
 
 @pytest.mark.parametrize("field", ["lastStop", "firstVisit", "lastVisit"])
@@ -191,3 +189,25 @@ async def test_get_summary_merges_city_state_totals_with_normalized_fips(
     assert summary["levels"]["city"]["total"] == 5
     alabama = next(row for row in summary["states"] if row.get("stateFips") == "01")
     assert alabama["city"]["total"] == 5
+
+
+def test_region_and_trip_detail_use_the_same_confirmed_track():
+    from every_street_mcp.regions import _clip_batch
+
+    raw = {"type": "LineString", "coordinates": [[0, 0, 11], [0.001, 0, 12]]}
+    row = {
+        "_id": "test",
+        "gps": raw,
+        "matchedGps": {"type": "LineString", "coordinates": [[1, 1], [2, 2]]},
+        "matchStatus": "matched:linestring",
+        "matchConfidence": 0.2,
+    }
+    boundary = box(-0.1, -0.1, 0.1, 0.1)
+    track = service._select_trip_geometry(
+        service._GeometryProjection.model_validate(row)
+    )
+    assert track == raw
+    [entry] = _clip_batch([row], boundary)
+    assert entry["miles"] == pytest.approx(111.31949 / 1609.344)
+    row["matchConfidence"] = 0.95
+    assert _clip_batch([row], boundary) == [None]

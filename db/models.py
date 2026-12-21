@@ -665,6 +665,11 @@ class CoverageArea(Document):
     remaining_segments: int = 0
     is_complete: bool = False
 
+    @field_validator("last_coverage_trip_at", mode="before")
+    @classmethod
+    def parse_last_coverage_trip(cls, value: Any) -> datetime | None:
+        return parse_timestamp(value) if value is not None else None
+
     class Settings:
         name = "coverage_areas"
         indexes: ClassVar[list[IndexModel]] = [

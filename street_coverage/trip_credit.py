@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-
 from db.models import CoverageArea, CoverageDriveEvent, Street, Trip
-from core.date_utils import normalize_to_utc_datetime
 from street_coverage import transactions
 from street_coverage.identity import trip_input_revision
 from street_coverage.matching import MATCHING_VERSION
@@ -58,6 +56,8 @@ async def credit_trip_area(
             and existing.matching_mode == matching_mode
         ):
             return existing
+        if not existing and not evidence:
+            return None
         area = await claim_area(area_id, session, version=area.area_version)
         effective = {} if trip.inactive or trip.invalid else evidence
         current_ids = sorted(effective)
@@ -103,21 +103,16 @@ async def credit_trip_area(
                 {"newly_driven_segment_ids": event.newly_driven_segment_ids},
                 session=session,
             )
+        # Corrections can retract the newest drive. The indexed event timeline
+        # also excludes bounding-box hits with no supported road evidence.
+        latest = await CoverageDriveEvent.find_one(
+            {"area_id": area_id, "area_version": area.area_version},
+            sort=[("driven_at", -1)],
+            session=session,
+        )
         await CoverageArea.get_pymongo_collection().update_one(
             {"_id": area_id},
-            {
-                "$set": {
-                    "last_coverage_trip_at": max(
-                        filter(
-                            None,
-                            [
-                                normalize_to_utc_datetime(area.last_coverage_trip_at),
-                                driven_at,
-                            ],
-                        )
-                    )
-                }
-            },
+            {"$set": {"last_coverage_trip_at": latest.driven_at if latest else None}},
             session=session,
         )
         return event

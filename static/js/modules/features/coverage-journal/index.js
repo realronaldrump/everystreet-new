@@ -730,7 +730,7 @@ function renderGoal() {
   $("journal-goal-date").value = goal?.target_date ? goal.target_date.slice(0, 10) : "";
   $("journal-goal-minutes").value = String(goal?.preferred_mission_minutes ?? 90);
   const outlook = describeOutlook(forecast, { targetPercentage: target });
-  const rows = paceRows(forecast, Number(intelligence.area?.remaining_miles || 0), todayKey());
+  const rows = paceRows(forecast);
   const requirement = describeRequirement(forecast, goal);
   $("journal-forecast").innerHTML = `
     <p class="journal-outlook-lead">${escapeHtml(outlook.lead)}</p>

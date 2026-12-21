@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+EDGE_MATCH_REVISION = 2
+
 
 def _get_osmnx():
     import osmnx as ox
@@ -301,6 +303,7 @@ async def _generate_optimal_route_with_progress_impl(
                 ge
                 and isinstance(ge, dict)
                 and ge.get("area_version") == current_area_version
+                and ge.get("match_revision") == EDGE_MATCH_REVISION
                 and ge.get("u") is not None
             ):
                 cached_edge_mappings.append((seg_index, ge))
@@ -530,7 +533,7 @@ async def _generate_optimal_route_with_progress_impl(
             try:
                 u, v, k = int(ge["u"]), int(ge["v"]), int(ge["k"])
                 edge: EdgeRef = (u, v, k)
-                if G.has_edge(u, v):
+                if G.has_edge(u, v, k):
                     rid, options = make_req_id(G, edge)
                     if rid not in required_reqs:
                         required_reqs[rid] = options
@@ -1397,6 +1400,7 @@ async def _generate_optimal_route_with_progress_impl(
                                         "v": int(v),
                                         "k": int(k),
                                         "area_version": current_area_version,
+                                        "match_revision": EDGE_MATCH_REVISION,
                                     },
                                 },
                             },

@@ -137,3 +137,29 @@ def test_try_match_osmid_uses_node_coords_when_geometry_missing() -> None:
         node_xy=node_xy,
     )
     assert edge == (1, 2, 0)
+
+
+def test_way_id_match_uses_the_correct_side_of_a_shared_junction():
+    graph = nx.MultiDiGraph(crs="EPSG:3857")
+    for node in range(3):
+        graph.add_node(node, x=100 * node, y=0)
+    graph.add_edge(0, 1, osmid=25)
+    graph.add_edge(1, 2, osmid=25)
+    index = build_osmid_index(graph)
+    assert try_match_osmid(graph, [[100, 0], [140, 0]], 25, index) == (1, 2, 0)
+    assert try_match_osmid(graph, [[140, 0], [100, 0]], 25, index) == (1, 2, 0)
+
+
+def test_reverse_direction_on_a_different_carriageway_is_not_a_substitute():
+    from routing.core import make_req_id
+
+    graph = nx.MultiDiGraph(crs="EPSG:3857")
+    graph.add_node(0, x=0, y=0)
+    graph.add_node(1, x=100, y=0)
+    graph.add_edge(0, 1, osmid=25, length=100)
+    graph.add_edge(
+        1, 0, osmid=25, length=110, geometry=LineString([(100, 0), (50, 10), (0, 0)])
+    )
+    assert make_req_id(graph, (0, 1, 0))[1] == [(0, 1, 0)]
+    graph.add_edge(1, 0, osmid=25, length=100)
+    assert make_req_id(graph, (0, 1, 0))[1] == [(0, 1, 0), (1, 0, 1)]

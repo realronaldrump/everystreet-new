@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
@@ -23,17 +24,23 @@ from shapely.strtree import STRtree
 
 from core.date_utils import normalize_to_utc_datetime
 from core.spatial import (
-    extract_line_sequences,
+    coerce_coordinate_pair,
     geodesic_distance_meters,
     get_local_transformers,
 )
 from core.trip_query_spec import apply_trip_record_filters
 from core.trip_source_policy import enforce_bouncie_source
 from db.models import CoverageArea, CoverageDriveEvent, Street, Trip
+from street_coverage import transactions
 from street_coverage.constants import (
+    GPS_GAP_MULTIPLIER,
     MATCH_BUFFER_METERS,
-    RAW_GPS_BUFFER_METERS,
+    MAX_GPS_GAP_METERS,
+    MAX_GPS_GAP_SECONDS,
+    MAX_GPS_SPEED_MPS,
     MAX_SEGMENTS_IN_MEMORY,
+    MIN_GPS_GAP_METERS,
+    RAW_GPS_BUFFER_METERS,
 )
 from street_coverage.identity import trip_input_revision
 from street_coverage.matching import MATCHING_VERSION, match_projected_intervals
@@ -42,7 +49,6 @@ from street_coverage.projection import (
     claim_area,
     project_segments,
 )
-from street_coverage import transactions
 
 logger = logging.getLogger(__name__)
 CoverageTripMode = Literal["regular", "matched", "both"]
@@ -73,6 +79,8 @@ class AreaSegmentIndex:
         self.area_id = area_id
         self.area_version = area_version
         self.segments = []
+        self.segment_ids = []
+        self.bounds = None
         self.segment_geoms_meters = []
         self.strtree = None
         self.to_meters = self.to_wgs84 = None
@@ -129,6 +137,11 @@ class AreaSegmentIndex:
                 self.to_wgs84,
                 self.estimated_bytes,
             ) = await asyncio.to_thread(build_index)
+            self.segment_ids = [segment.segment_id for segment in self.segments]
+            if self.segment_geoms_meters:
+                self.bounds = tuple(
+                    map(float, shapely.total_bounds(self.segment_geoms_meters))
+                )
             self._built = True
             return self
 
@@ -136,11 +149,12 @@ class AreaSegmentIndex:
         if not self._built or self.strtree is None:
             return {}
         return match_projected_intervals(
-            [s.segment_id for s in self.segments],
+            self.segment_ids,
             self.segment_geoms_meters,
             self.strtree,
             transform(self.to_meters, trip_line),
             buffer_meters,
+            bounds=self.bounds,
         )
 
     def find_matching_segments(self, trip_line, *, buffer_meters=MATCH_BUFFER_METERS):
@@ -175,7 +189,11 @@ def invalidate_area_index(area_id, area_version):
 
 def _split_coords_by_gap(coords, timestamps=None):
     distances = [geodesic_distance_meters(*a[:2], *b[:2]) for a, b in pairwise(coords)]
-    threshold = min(500.0, max(100.0, median(distances) * 5)) if distances else 100.0
+    moving = [distance for distance in distances if distance > 0]
+    threshold = min(
+        MAX_GPS_GAP_METERS,
+        max(MIN_GPS_GAP_METERS, median(moving) * GPS_GAP_MULTIPLIER if moving else 0),
+    )
     lines, current = [], []
     for index, point in enumerate(coords):
         gap = index > 0 and distances[index - 1] > threshold
@@ -188,53 +206,97 @@ def _split_coords_by_gap(coords, timestamps=None):
             seconds = (timestamps[index] - timestamps[index - 1]).total_seconds()
             gap = (
                 gap
-                or seconds > 120
+                or seconds > MAX_GPS_GAP_SECONDS
                 or (seconds <= 0 and distances[index - 1] > 2)
-                or (seconds > 0 and distances[index - 1] / seconds > 70)
+                or (seconds > 0 and distances[index - 1] / seconds > MAX_GPS_SPEED_MPS)
             )
         if gap:
             if len(current) > 1:
                 lines.append(LineString(current))
             current = []
-        current.append(point)
+        if not current or current[-1] != point:
+            current.append(point)
     if len(current) > 1:
         lines.append(LineString(current))
     return lines
 
 
-def _has_confirmed_matched_geometry(trip):
-    status = str(trip.get("matchStatus") or "").lower()
-    confidence = trip.get("matchConfidence")
-    if isinstance(confidence, (int, float)) and confidence < 0.5:
+def _trace_lines(geometry, *, samples=None):
+    """Keep sample indexes until gap detection, including stops and invalid points."""
+    if not isinstance(geometry, dict):
+        return []
+    parts = geometry.get("coordinates")
+    if not isinstance(parts, list | tuple):
+        return []
+    if geometry.get("type") == "LineString":
+        parts = [parts]
+    elif geometry.get("type") != "MultiLineString":
+        return []
+    parts = [part for part in parts if isinstance(part, list | tuple)]
+    timed = samples and len(samples) == sum(map(len, parts))
+    result = []
+    cursor = 0
+    for part in parts:
+        coords, times = [], []
+        for offset in range(len(part) + 1):
+            pair = coerce_coordinate_pair(part[offset]) if offset < len(part) else None
+            if pair is None:
+                if len(coords) >= 2:
+                    if samples is None:
+                        result.append(LineString(coords))
+                    else:
+                        result.extend(_split_coords_by_gap(coords, times))
+                coords, times = [], []
+            elif samples is not None or not coords or pair != coords[-1]:
+                coords.append(pair)
+                if timed:
+                    sample = samples[cursor + offset]
+                    times.append(
+                        normalize_to_utc_datetime(sample.get("timestamp"))
+                        if isinstance(sample, dict)
+                        else None
+                    )
+        cursor += len(part)
+    return result
+
+
+def confirmed_match(status, matched_at, confidence):
+    """Reject a failed rematch even when an earlier shape and timestamp remain."""
+    status = str(status or "").lower()
+    if confidence is not None and not (
+        isinstance(confidence, int | float)
+        and math.isfinite(confidence)
+        and confidence >= 0.5
+    ):
         return False
-    return status.startswith("matched") or trip.get("matched_at") is not None
+    return status.startswith("matched") or (not status and matched_at is not None)
 
 
 def _trip_to_matched_linestring(trip):
-    if not _has_confirmed_matched_geometry(trip):
+    if not confirmed_match(
+        trip.get("matchStatus"), trip.get("matched_at"), trip.get("matchConfidence")
+    ):
         return None
-    lines = [
-        LineString(coords)
-        for coords in extract_line_sequences(trip.get("matchedGps"))
-        if len(coords) >= 2
-    ]
+    lines = _trace_lines(trip.get("matchedGps"))
     return lines[0] if len(lines) == 1 else MultiLineString(lines) if lines else None
 
 
 def _trip_to_raw_linestring(trip):
-    result = []
-    samples = trip.get("coordinates") or []
-    for coords in extract_line_sequences(trip.get("gps")):
-        timestamps = None
-        if len(samples) == len(coords) and all(
-            isinstance(sample, dict) for sample in samples
-        ):
-            timestamps = [
-                normalize_to_utc_datetime(sample.get("timestamp")) for sample in samples
-            ]
-        result.extend(_split_coords_by_gap(coords, timestamps))
+    lines = _trace_lines(trip.get("gps"), samples=trip.get("coordinates") or [])
+    return lines[0] if len(lines) == 1 else MultiLineString(lines) if lines else None
+
+
+def coverage_search_bounds(bounds):
+    """Broad-phase selection must include roads within the metric trace buffer."""
+    west, south, east, north = bounds
+    pad = max(MATCH_BUFFER_METERS, RAW_GPS_BUFFER_METERS) / 110000
+    latitude = min(90, max(abs(south), abs(north)) + pad)
+    lon_pad = pad / max(1e-8, math.cos(math.radians(latitude)))
     return (
-        result[0] if len(result) == 1 else MultiLineString(result) if result else None
+        max(-180, west - lon_pad),
+        max(-90, south - pad),
+        min(180, east + lon_pad),
+        min(90, north + pad),
     )
 
 
@@ -256,7 +318,7 @@ async def match_trip_to_streets(trip, area_ids=None, trip_mode=None):
         return {}
     trace, matched = candidates[0]
     if area_ids is None:
-        minx, miny, maxx, maxy = trace.bounds
+        minx, miny, maxx, maxy = coverage_search_bounds(trace.bounds)
         query = {
             "bounding_box.0": {"$lte": maxx},
             "bounding_box.2": {"$gte": minx},
@@ -350,7 +412,19 @@ async def update_coverage_for_trip(trip_data, trip_id=None, trip_mode=None):
 
 
 def _build_backfill_trip_query(area, *, since=None, trip_mode="both"):
-    minx, miny, maxx, maxy = area.bounding_box
+    minx, miny, maxx, maxy = coverage_search_bounds(area.bounding_box)
+    # Mongo joins GeoJSON corners by great-circle arcs. Enclose the full
+    # latitude range even where a long east-west edge bows toward the pole.
+    half_span = math.radians((maxx - minx) / 2)
+    if half_span < math.pi / 2:
+
+        def parallel_corner(lat):
+            return math.degrees(
+                math.atan(math.tan(math.radians(lat)) * math.cos(half_span))
+            )
+
+        miny = min(miny, parallel_corner(miny))
+        maxy = max(maxy, parallel_corner(maxy))
     polygon = {
         "type": "Polygon",
         "coordinates": [
@@ -416,7 +490,7 @@ async def backfill_coverage_for_area(
         processed = 0
         query = _build_backfill_trip_query(area, trip_mode=mode)
         total = await Trip.find(query).count()
-        latest = None
+        latest_scanned = None
         async for trip in Trip.find(query).sort([("endTime", 1), ("_id", 1)]):
             processed += 1
             data = trip.model_dump()
@@ -425,7 +499,9 @@ async def backfill_coverage_for_area(
             driven_at = get_trip_driven_at(data)
             if driven_at is None:
                 continue
-            latest = max(latest, driven_at) if latest else driven_at
+            latest_scanned = (
+                max(latest_scanned, driven_at) if latest_scanned else driven_at
+            )
             if (
                 not full
                 and previous
@@ -523,8 +599,10 @@ async def backfill_coverage_for_area(
                         "coverage_rebuild_token": None,
                         "coverage_rebuild_until": None,
                         "pending_area_version": None,
-                        "last_backfill_trip_endtime": latest,
-                        "last_coverage_trip_at": latest,
+                        "last_backfill_trip_endtime": latest_scanned,
+                        "last_coverage_trip_at": max(
+                            (event["driven_at"] for event in events), default=None
+                        ),
                     }
                 },
                 session=session,

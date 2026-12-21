@@ -13,6 +13,7 @@ from core.http.valhalla import ValhallaClient
 from core.spatial import coerce_coordinate_pair, geodesic_distance_meters
 from db.models import CoverageArea, CoverageDriveEvent, CoverageState, Street, Trip
 from street_coverage.intervals import (
+    coverage_union,
     covered_fraction,
     intersect_intervals,
     missing_intervals,
@@ -96,10 +97,13 @@ def score_route(result, index, inventory, speed):
         repeat += street["length_miles"] * covered_fraction(
             intersect_intervals(evidence["intervals"], street["intervals"])
         )
-        new = intersect_intervals(
-            evidence["intervals"], missing_intervals(street["intervals"])
+        baseline = street["intervals"]
+        projected = coverage_union(
+            [*baseline, *evidence["intervals"]], street["length_miles"]
         )
-        length = covered_fraction(new) * street["length_miles"]
+        length = (covered_fraction(projected) - covered_fraction(baseline)) * street[
+            "length_miles"
+        ]
         if length > 0:
             gains[sid] = length
     new_miles = min(miles, sum(gains.values()))

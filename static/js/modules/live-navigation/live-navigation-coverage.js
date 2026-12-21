@@ -3,26 +3,33 @@ import { MI_TO_M } from "../utils/geo-math.js";
 import LiveNavigationAPI from "./live-navigation-api.js";
 import { toXY } from "./live-navigation-geo.js";
 
-export function mergeIntervals(intervals) {
+// The Bouncie raw GPS buffer is 25 feet. All local XY distances are meters.
+const BUFFER_METERS = 25 * 0.3048;
+const AMBIGUITY_METERS = 0.75;
+
+export function mergeIntervals(intervals, tolerance = 1e-9) {
   const result = [];
   for (const [start, end] of intervals
     .map(([a, b]) => [Math.max(0, a), Math.min(1, b)])
     .filter(([a, b]) => b > a)
     .sort((a, b) => a[0] - b[0])) {
+    const low = start < tolerance ? 0 : start;
+    const high = 1 - end < tolerance ? 1 : end;
     const last = result.at(-1);
-    if (last && start <= last[1] + 1e-9) last[1] = Math.max(last[1], end);
-    else result.push([start, end]);
+    if (last && low <= last[1] + tolerance) last[1] = Math.max(last[1], high);
+    else result.push([low, high]);
   }
   return result;
 }
 const fraction = (ranges) => ranges.reduce((sum, [a, b]) => sum + b - a, 0);
 
-export function traceIntervals(
+function traceCandidates(
+  id,
   coordinates,
   previous,
   current,
   referenceLat,
-  tolerance = 25
+  tolerance = BUFFER_METERS
 ) {
   const points = coordinates.map((point) => toXY(point, referenceLat));
   const a = toXY(previous, referenceLat),
@@ -37,7 +44,7 @@ export function traceIntervals(
   const total = lengths.reduce((sum, value) => sum + value, 0);
   if (!total) return [];
   let distance = 0;
-  const intervals = [];
+  const candidates = [];
   for (let i = 0; i < lengths.length; i++) {
     const p = points[i],
       q = points[i + 1],
@@ -66,14 +73,67 @@ export function traceIntervals(
         high = Math.min(high, bounds[1]);
       }
     }
-    if (high > low)
-      intervals.push([
-        (distance + edge * low) / total,
-        (distance + edge * high) / total,
-      ]);
+    if (high > low) {
+      const t0 = along + low * deltaAlong;
+      const t1 = along + high * deltaAlong;
+      const base = distance;
+      candidates.push({
+        id,
+        start: Math.min(t0, t1),
+        end: Math.max(t0, t1),
+        slope: deltaAcross / deltaAlong,
+        offset: (t) => across + ((t - along) / deltaAlong) * deltaAcross,
+        position: (t) => (base + (edge * (t - along)) / deltaAlong) / total,
+      });
+    }
     distance += edge;
   }
-  return mergeIntervals(intervals);
+  return candidates;
+}
+
+// Compare local signed offsets using the same breakpoints as the historical
+// matcher. Previously driven streets still compete with their neighbors.
+function winningIntervals(candidates) {
+  const cuts = new Set(candidates.flatMap((c) => [c.start, c.end]));
+  for (let i = 0; i < candidates.length; i++) {
+    const a = candidates[i];
+    for (let j = i + 1; j < candidates.length; j++) {
+      const b = candidates[j];
+      const low = Math.max(a.start, b.start);
+      const high = Math.min(a.end, b.end);
+      if (low >= high) continue;
+      for (const sign of [-1, 1]) {
+        const slope = a.slope + sign * b.slope;
+        if (!slope) continue;
+        const delta = a.offset(low) + sign * b.offset(low);
+        for (const margin of [-AMBIGUITY_METERS, AMBIGUITY_METERS]) {
+          const t = low + (margin - delta) / slope;
+          if (low < t && t < high) cuts.add(t);
+        }
+      }
+    }
+  }
+  const points = [...cuts].sort((a, b) => a - b);
+  const result = new Map();
+  for (let i = 1; i < points.length; i++) {
+    const low = points[i - 1];
+    const high = points[i];
+    if (high - low < 1e-8) continue;
+    const middle = (low + high) / 2;
+    const offset = (c) => Math.abs(c.offset(middle));
+    const [best, second] = candidates
+      .filter((c) => c.start <= middle && middle <= c.end)
+      .sort((a, b) => offset(a) - offset(b));
+    if (!best || (second && offset(second) - offset(best) < AMBIGUITY_METERS)) continue;
+    if (!result.has(best.id)) result.set(best.id, []);
+    result.get(best.id).push([best.position(low), best.position(high)].sort((a, b) => a - b));
+  }
+  return result;
+}
+
+export function traceIntervals(coordinates, previous, current, referenceLat, tolerance) {
+  const rows = traceCandidates(0, coordinates, previous, current, referenceLat, tolerance);
+  return mergeIntervals(winningIntervals(rows).get(0) || []);
 }
 
 export default class LiveNavigationCoverage {
@@ -152,52 +212,61 @@ export default class LiveNavigationCoverage {
   }
   checkSegmentCoverage(position) {
     const current = [position.lon, position.lat];
+    const stamp = position.timestamp ?? Date.now();
+    const time = typeof stamp === "string" ? Date.parse(stamp) : stamp;
     if (
+      !Number.isFinite(time) ||
       !current.every(Number.isFinite) ||
+      Math.abs(current[0]) > 180 ||
+      Math.abs(current[1]) > 90 ||
       (Number.isFinite(position.accuracy) && position.accuracy > 50)
     ) {
       this.previous = null;
       return;
     }
     const previous = this.previous;
-    this.previous = { coordinates: current, time: position.timestamp || Date.now() };
-    if (
-      !previous ||
-      this.previous.time - previous.time > 120000 ||
-      this.previous.time <= previous.time
-    )
-      return;
+    if (previous && time <= previous.time) return;
+    this.previous = { coordinates: current, time };
+    if (!previous || time - previous.time > 120000) return;
     const a = toXY(previous.coordinates, this.referenceLat),
       b = toXY(current, this.referenceLat);
-    if (Math.hypot(b.x - a.x, b.y - a.y) > 500) return;
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (length > 500 || length * 1000 > 70 * (time - previous.time)) return;
+    if (length < 2) {
+      this.previous = previous;
+      return;
+    }
     const candidates = new Set();
     for (
-      let x = Math.floor((Math.min(a.x, b.x) - 25) / 160);
-      x <= Math.floor((Math.max(a.x, b.x) + 25) / 160);
+      let x = Math.floor((Math.min(a.x, b.x) - BUFFER_METERS) / 160);
+      x <= Math.floor((Math.max(a.x, b.x) + BUFFER_METERS) / 160);
       x++
     ) {
       for (
-        let y = Math.floor((Math.min(a.y, b.y) - 25) / 160);
-        y <= Math.floor((Math.max(a.y, b.y) + 25) / 160);
+        let y = Math.floor((Math.min(a.y, b.y) - BUFFER_METERS) / 160);
+        y <= Math.floor((Math.max(a.y, b.y) + BUFFER_METERS) / 160);
         y++
       ) {
         for (const id of this.spatialGrid.get(`${x},${y}`) || []) candidates.add(id);
       }
     }
     const completed = [];
-    for (const id of candidates) {
+    const choices = [...candidates].flatMap((id) =>
+      traceCandidates(
+        id,
+        this.segmentIndex.get(id).geometry.coordinates,
+        previous.coordinates,
+        current,
+        this.referenceLat
+      )
+    );
+    for (const [id, pieces] of winningIntervals(choices)) {
       if (!this.undrivenSegmentIds.has(id)) continue;
       const feature = this.segmentIndex.get(id);
       const old = this.coveredIntervals.get(id) || [];
-      const next = mergeIntervals([
-        ...old,
-        ...traceIntervals(
-          feature.geometry.coordinates,
-          previous.coordinates,
-          current,
-          this.referenceLat
-        ),
-      ]);
+      const meters = feature.properties.length_miles * MI_TO_M;
+      if (fraction(pieces) * meters < Math.min(1, meters / 2)) continue;
+      const next = mergeIntervals([...old, ...pieces], Math.min(0.05, 1 / meters));
       const gain =
         Math.max(0, fraction(next) - fraction(old)) *
         feature.properties.length_miles *
@@ -219,7 +288,7 @@ export default class LiveNavigationCoverage {
   getCoverageStats() {
     return {
       percentage: this.totalSegmentLength
-        ? (this.drivenSegmentLength / this.totalSegmentLength) * 100
+        ? Math.min(100, (this.drivenSegmentLength / this.totalSegmentLength) * 100)
         : 0,
       drivenLength: this.drivenSegmentLength,
       totalLength: this.totalSegmentLength,

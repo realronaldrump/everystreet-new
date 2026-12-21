@@ -147,8 +147,7 @@ without repeatedly asking for permission.
 - Prefer read-only production checks. Use normal app mutations only when they
   are within the task's authorization. Do not run destructive test fixtures,
   bulk repairs, reprocessing, imports, or data resets merely to validate code.
-  Separately needed production data changes require appropriate authorization
-  and a scoped backup; use the application's supported service/ingest paths.
+  Use the application's supported service or ingest paths for production data changes.
 - Keep inspection proportional to the change. Reuse evidence, limit log/query
   output, and expand checks only for failures, material risk, or requested scope.
   Do not rerun passed checks without new changes or unresolved evidence.

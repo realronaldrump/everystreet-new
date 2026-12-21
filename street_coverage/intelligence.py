@@ -11,16 +11,17 @@ from beanie import PydanticObjectId
 
 from db.models import (
     CoverageArea,
-    CoverageGoal,
-    CoverageMission,
-    CoverageState,
     CoverageDriveEvent,
+    CoverageGoal,
     CoverageJournalEntry,
     CoverageJournalRollup,
+    CoverageMission,
+    CoverageState,
     Job,
     Street,
 )
 from driving.services.driving_service import DrivingService
+from street_coverage.intervals import coverage_union, covered_fraction
 from street_coverage.journal import normalize_timezone
 
 MILES_PER_METER = 1 / 1609.344
@@ -113,8 +114,8 @@ async def _daily_new_miles(area, *, timezone="UTC"):
     rollup = await CoverageJournalRollup.find_one(
         {"area_id": area.id, "area_version": area.area_version}
     )
-    if rollup is None:
-        return {}
+    if rollup is None or rollup.revision != area.journal_revision:
+        return None
     rows = await CoverageJournalEntry.find(
         {
             "area_id": area.id,
@@ -138,13 +139,13 @@ def _pace_date(today, days):
     return (today + timedelta(days=math.ceil(days))).isoformat()
 
 
-def coverage_paces(daily: dict, today) -> list[dict[str, Any]]:
+def coverage_paces(daily: dict, today, remaining_miles: float) -> list[dict[str, Any]]:
     """Mileage pace over trailing windows, counting every elapsed calendar day.
 
     A window never reaches back before the first drive that added coverage, so a
     new area is not diluted by the months before anyone drove it.
     """
-    gains = {day: miles for day, miles in daily.items() if miles > 0}
+    gains = {day: miles for day, miles in daily.items() if day <= today and miles > 0}
     if not gains:
         return []
     first = min(gains)
@@ -159,14 +160,31 @@ def coverage_paces(daily: dict, today) -> list[dict[str, Any]]:
                 "window": key,
                 "days": span,
                 "active_days": len(window),
-                "new_miles": round(total, 3),
-                "miles_per_week": round(total / span * 7, 3),
-                "miles_per_active_day": round(total / len(window), 3)
-                if window
-                else None,
+                "new_miles": total,
+                "miles_per_week": total / span * 7,
+                "miles_per_active_day": total / len(window) if window else None,
+                "expected_completion_date": (
+                    _pace_date(today, remaining_miles * span / total)
+                    if len(window) >= MIN_PACE_ACTIVE_DAYS
+                    else None
+                ),
             }
         )
     return paces
+
+
+def _display_pace(pace):
+    # Keep rounded presentation values out of all date and required-effort math.
+    result = pace.copy()
+    for key in ("new_miles", "miles_per_week", "miles_per_active_day"):
+        value = pace[key]
+        if value is not None and (value == 0 or value >= 0.001):
+            result[key] = round(value, 3)
+    return result
+
+
+def _coverage_gain(miles, eligible):
+    return 100 * miles / eligible if eligible > 0 else 0.0
 
 
 def target_reached(area, percentage):
@@ -197,6 +215,8 @@ class CoverageIntelligenceService:
         area = await CoverageArea.get(area_id)
         if area is None:
             raise ValueError("Coverage area not found")
+        if not math.isfinite(float(target_percentage)):
+            raise ValueError("Target percentage must be finite")
         target_percentage = min(max(float(target_percentage), 1.0), 100.0)
         preferred_mission_minutes = min(max(int(preferred_mission_minutes), 15), 480)
         now = datetime.now(UTC)
@@ -237,13 +257,13 @@ class CoverageIntelligenceService:
         target_percentage = float(goal.target_percentage if goal else 100.0)
         driveable_miles = max(float(area.driveable_length_miles or 0.0), 0.0)
         driven_miles = max(float(area.driven_length_miles or 0.0), 0.0)
-        target_miles = driveable_miles * target_percentage / 100.0
+        target_miles = driveable_miles * (target_percentage / 100.0)
         remaining_miles = max(target_miles - driven_miles, 0.0)
         now = datetime.now(UTC)
 
         today = now.astimezone(ZoneInfo(normalize_timezone(timezone))).date()
         daily = await _daily_new_miles(area, timezone=timezone)
-        paces = coverage_paces(daily, today)
+        paces = coverage_paces(daily or {}, today, remaining_miles)
         usable = [
             pace
             for pace in paces
@@ -252,24 +272,26 @@ class CoverageIntelligenceService:
         ]
         # The most recent window with enough drives sets the expected date.
         primary = usable[0] if usable else None
+        display = _display_pace(primary) if primary else None
         last_progress = max(
-            (day for day, miles in daily.items() if miles > 0), default=None
+            (day for day, miles in (daily or {}).items() if day <= today and miles > 0),
+            default=None,
         )
         forecast: dict[str, Any] = {
             "available": False,
             "window": primary["window"] if primary else None,
             "window_days": primary["days"] if primary else None,
             "active_days": primary["active_days"] if primary else 0,
-            "miles_per_week": primary["miles_per_week"] if primary else None,
-            "miles_per_active_day": primary["miles_per_active_day"]
-            if primary
+            "miles_per_week": display["miles_per_week"] if display else None,
+            "miles_per_active_day": display["miles_per_active_day"]
+            if display
             else None,
             "active_days_per_week": round(
                 primary["active_days"] / primary["days"] * 7, 2
             )
             if primary
             else None,
-            "paces": paces,
+            "paces": [_display_pace(pace) for pace in paces],
             "expected_completion_date": None,
             "completion_date_range": None,
             "confidence": "insufficient",
@@ -293,16 +315,15 @@ class CoverageIntelligenceService:
                     "confidence": "complete",
                 },
             )
+        elif daily is None:
+            forecast["reason"] = "The coverage journal is updating."
         elif primary is None:
             forecast["reason"] = (
                 f"A date needs at least {MIN_PACE_ACTIVE_DAYS} days that added "
                 "new streets."
             )
         else:
-            dates = [
-                _pace_date(today, remaining_miles / pace["miles_per_week"] * 7)
-                for pace in usable
-            ]
+            dates = [pace["expected_completion_date"] for pace in usable]
             expected = dates[0]
             if expected is None:
                 forecast["reason"] = (
@@ -339,7 +360,7 @@ class CoverageIntelligenceService:
             forecast["required_miles_per_week"] = (
                 round(required_weekly, 3) if required_weekly is not None else None
             )
-            per_day = forecast.get("miles_per_active_day")
+            per_day = primary["miles_per_active_day"] if primary else None
             if required_weekly is not None and per_day:
                 forecast["required_active_days_per_week"] = round(
                     required_weekly / per_day,
@@ -421,13 +442,9 @@ class CoverageIntelligenceService:
                 for item in segments
                 if item.get("segment_id")
             ]
-            if not segment_ids:
+            if not segment_ids or len(segment_ids) > 500:
                 continue
-            gain = (
-                target_miles
-                / max(float(area.driveable_length_miles or 0.0), 0.001)
-                * 100
-            )
+            gain = _coverage_gain(target_miles, area.driveable_length_miles)
             recommendations.append(
                 {
                     "candidate_id": f"cluster-{cluster.get('cluster_id', len(recommendations))}",
@@ -443,8 +460,7 @@ class CoverageIntelligenceService:
                     "target_miles": round(target_miles, 3),
                     "estimated_total_miles": round(estimated_total_miles, 3),
                     "estimated_duration_minutes": round(estimated_minutes, 1),
-                    "within_requested_duration": estimated_minutes
-                    <= requested_minutes * 1.15,
+                    "within_requested_duration": estimated_minutes <= requested_minutes,
                     "predicted_coverage_gain": round(gain, 3),
                     "predicted_coverage_after": round(
                         min(float(area.coverage_percentage or 0.0) + gain, 100.0),
@@ -522,16 +538,12 @@ class CoverageIntelligenceService:
         if goal is None:
             await CoverageIntelligenceService.save_goal(area_id)
             goal = await CoverageIntelligenceService.get_goal(area_id)
-        from street_coverage.intervals import covered_fraction
-
         baseline = {state.segment_id: state.intervals for state in states}
-        target_miles = sum(
+        target_miles = math.fsum(
             lengths[sid] * (1 - covered_fraction(baseline.get(sid, [])))
             for sid in usable_ids
         )
-        coverage_gain = (
-            target_miles / max(float(area.driveable_length_miles or 0.0), 0.001) * 100
-        )
+        coverage_gain = _coverage_gain(target_miles, area.driveable_length_miles)
         now = datetime.now(UTC)
         mission = CoverageMission(
             area_id=area_id,
@@ -696,9 +708,8 @@ class CoverageIntelligenceService:
     async def reconcile_historical_trip(
         *, area_id, area_version, trip_id, newly_driven_segment_ids
     ):
-        from street_coverage import transactions
-        from street_coverage.intervals import covered_fraction, union_intervals
         from core.date_utils import normalize_to_utc_datetime
+        from street_coverage import transactions
 
         missions = await CoverageMission.find(
             {"area_id": area_id, "status": {"$in": ["active", "completed", "partial"]}}
@@ -726,7 +737,7 @@ class CoverageIntelligenceService:
                     return
                 if not mission.started_at:
                     return
-                targets = mission.mapped_segment_ids or mission.target_segment_ids
+                targets = set(mission.mapped_segment_ids or mission.target_segment_ids)
                 window = {"$gte": normalize_to_utc_datetime(mission.started_at)}
                 if mission.completed_at:
                     window["$lte"] = normalize_to_utc_datetime(mission.completed_at)
@@ -734,7 +745,7 @@ class CoverageIntelligenceService:
                     {
                         "area_id": area_id,
                         "area_version": area.area_version,
-                        "segment_ids": {"$in": targets},
+                        "segment_ids": {"$in": list(targets)},
                         "driven_at": window,
                     },
                     session=session,
@@ -743,7 +754,7 @@ class CoverageIntelligenceService:
                     {
                         "area_id": area_id,
                         "area_version": area.area_version,
-                        "segment_id": {"$in": targets},
+                        "segment_id": {"$in": list(targets)},
                     },
                     session=session,
                 ).to_list()
@@ -751,22 +762,23 @@ class CoverageIntelligenceService:
                 for event in events:
                     for sid, intervals in event.segment_intervals.items():
                         if sid in targets:
-                            accumulated[sid] = union_intervals(
-                                [*accumulated.get(sid, []), *intervals]
-                            )
-                miles = 0.0
+                            accumulated.setdefault(sid, []).extend(intervals)
+                gains = []
                 completed = []
                 for street in streets:
                     baseline = mission.baseline_intervals.get(street.segment_id, [])
-                    union = union_intervals(
-                        [*baseline, *accumulated.get(street.segment_id, [])]
+                    union = coverage_union(
+                        [*baseline, *accumulated.get(street.segment_id, [])],
+                        street.length_miles,
                     )
-                    miles += (
-                        max(0.0, covered_fraction(union) - covered_fraction(baseline))
+                    fraction = covered_fraction(union)
+                    gains.append(
+                        max(0.0, fraction - covered_fraction(baseline))
                         * street.length_miles
                     )
-                    if covered_fraction(union) >= 1 - 1e-9:
+                    if fraction >= 1 - 1e-9:
                         completed.append(street.segment_id)
+                miles = math.fsum(gains)
                 ratio = (
                     miles / mission.target_miles if mission.target_miles > 0 else 0.0
                 )

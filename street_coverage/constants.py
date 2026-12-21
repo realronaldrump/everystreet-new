@@ -23,34 +23,12 @@ MATCH_BUFFER_METERS = MATCH_BUFFER_FEET * 0.3048
 RAW_GPS_BUFFER_FEET = 25.0
 RAW_GPS_BUFFER_METERS = RAW_GPS_BUFFER_FEET * 0.3048
 
-MIN_OVERLAP_FEET = 25.0  # Absolute minimum overlap floor (for very short segments)
-MIN_OVERLAP_METERS = MIN_OVERLAP_FEET * 0.3048
-MIN_GPS_GAP_METERS = 500.0  # Split trip lines when GPS gaps exceed this (increased)
-MAX_GPS_GAP_METERS = 2000.0  # Cap the adaptive gap threshold
-GPS_GAP_MULTIPLIER = 10.0  # Scale factor for adaptive gap detection
-COVERAGE_OVERLAP_RATIO = 0.50  # Require 50% of segment length to be covered
-
-# Raw GPS requires stricter overlap to reduce false positives from GPS drift
-RAW_GPS_OVERLAP_RATIO = 0.75
-
-# Bearing alignment: max angle difference (degrees) between trip and street segment
-# to count as a valid match. Prevents crediting perpendicular roads.
-MAX_BEARING_DIFF_DEGREES = 45.0
-
-# Parallel-road dominance threshold (meters). When two candidate segments
-# project to roughly the same trip position, a candidate is dropped if
-# another candidate is at least this much closer to the trip line. This
-# rejects parallel-road false positives that the buffer catches but that
-# the user did not actually drive (e.g., a road 8 m alongside the driven
-# road). Tuned so jitter of ~1 m doesn't cause valid matches at intersections
-# to be dropped, while parallel roads >=3 m apart get filtered out.
-PARALLEL_DOMINANCE_GAP_METERS = 2.0
-
-# Segment length categories for tiered overlap requirements
-SHORT_SEGMENT_THRESHOLD_METERS = 15.0  # Segments shorter than this need 75% overlap
-MEDIUM_SEGMENT_THRESHOLD_METERS = 50.0  # Segments shorter than this need 60% overlap
-SHORT_SEGMENT_OVERLAP_RATIO = 0.75
-MEDIUM_SEGMENT_OVERLAP_RATIO = 0.60
+# Gap detection on raw samples uses five times the median moving step.
+MIN_GPS_GAP_METERS = 100.0
+MAX_GPS_GAP_METERS = 500.0
+GPS_GAP_MULTIPLIER = 5.0
+MAX_GPS_GAP_SECONDS = 120
+MAX_GPS_SPEED_MPS = 70.0
 
 # =============================================================================
 # Processing Limits

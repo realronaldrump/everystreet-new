@@ -1,4 +1,4 @@
-"""Inspect deployed coverage; back up scoped data before a requested recalculation.
+"""Inspect coverage, rematch current inventories or rebuild from map data.
 
 Run only from the deployed image: python -m street_coverage.maintenance.
 The default operation is read-only. Recalculation uses the normal sequential job
@@ -37,8 +37,8 @@ from db.models import (
     Street,
 )
 from routing.constants import GRAPH_STORAGE_DIR
-from street_coverage.intervals import covered_fraction
-from street_coverage.matching import MATCHING_VERSION
+from street_coverage.intervals import covered_fraction, union_intervals
+from street_coverage.matching import MATCH_ALGORITHM_REVISION, MATCHING_VERSION
 from street_coverage.stats import calculate_area_stats
 
 BACKUP_MODELS = (
@@ -75,8 +75,15 @@ async def audit_area(area):
     bad_states = 0
     for state in await CoverageState.find({"area_id": area.id}).to_list():
         fraction = covered_fraction(state.intervals)
+        discoveries = [
+            [piece["start"], piece["end"]] for piece in state.discovery_intervals
+        ]
         bad_states += int(
-            state.segment_id not in lengths
+            union_intervals(discoveries) != union_intervals(state.intervals)
+            or not math.isclose(
+                math.fsum(b - a for a, b in discoveries), fraction, abs_tol=1e-9
+            )
+            or state.segment_id not in lengths
             or not math.isclose(state.coverage_fraction, fraction, abs_tol=1e-9)
             or not math.isclose(
                 state.covered_length_miles,
@@ -88,6 +95,25 @@ async def audit_area(area):
         )
     if bad_states:
         errors.append(f"{bad_states} states violate interval or inventory invariants")
+    history = {"area_id": area.id, "area_version": area.area_version}
+    stale = await CoverageDriveEvent.find(
+        {
+            **history,
+            "$or": [
+                {"matching_version": {"$ne": MATCHING_VERSION}},
+                {
+                    "input_revision": {
+                        "$not": {"$regex": f"^{MATCH_ALGORITHM_REVISION}:"}
+                    }
+                },
+            ],
+        }
+    ).count()
+    if stale:
+        errors.append(f"{stale} drive events need rematching")
+    newest = await CoverageDriveEvent.find_one(history, sort=[("driven_at", -1)])
+    if area.last_coverage_trip_at != (newest.driven_at if newest else None):
+        errors.append("Last coverage trip differs from the newest matched drive")
     if area.coverage_matching_version != MATCHING_VERSION:
         errors.append(
             "Historical coverage needs recalculation with the current matcher"
@@ -124,6 +150,7 @@ async def audit_area(area):
         "status": area.status,
         "matching_version": area.coverage_matching_version,
         "metrics": totals,
+        "stale_events": stale,
         "journal_miles": journal_miles,
         "consistent": not errors,
         "errors": errors,
@@ -182,7 +209,7 @@ async def run(args):
     areas = await CoverageArea.find(query).sort("display_name").to_list()
     if args.area_id and len(areas) != len(set(args.area_id)):
         raise ValueError("One or more selected areas no longer exist")
-    if args.recalculate:
+    if args.recalculate or args.rematch:
         if not areas or (not args.area_id and not args.all_areas):
             raise ValueError("Recalculation requires explicit --area-id or --all-areas")
         from street_coverage.api.areas import (
@@ -190,16 +217,20 @@ async def run(args):
             queue_batch_recalculate,
         )
 
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-        backup = await backup_areas(
-            areas, GRAPH_STORAGE_DIR / "coverage-backups" / stamp
-        )
-        print(json.dumps({"backup_manifest": str(backup)}), flush=True)
+        if args.rematch:
+            if any(area.status != "ready" for area in areas):
+                raise ValueError("Rematching requires ready street inventories")
+        else:
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+            backup = await backup_areas(
+                areas, GRAPH_STORAGE_DIR / "coverage-backups" / stamp
+            )
+            print(json.dumps({"backup_manifest": str(backup)}), flush=True)
         result = await queue_batch_recalculate(
             BatchRecalculateRequest(
                 area_ids=[area.id for area in areas],
-                trip_mode="both",
-                rebuild_policy="always",
+                trip_mode=None if args.rematch else "both",
+                rebuild_policy="never" if args.rematch else "always",
             )
         )
         print(json_util.dumps(result.model_dump()), flush=True)
@@ -212,7 +243,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--area-id", action="append", default=[])
     parser.add_argument("--all-areas", action="store_true")
-    parser.add_argument("--recalculate", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--recalculate", action="store_true", help="Back up and rebuild inventories"
+    )
+    action.add_argument(
+        "--rematch",
+        action="store_true",
+        help="Refresh historical matches on current inventories without a backup",
+    )
     os.umask(0o077)
     asyncio.run(run(parser.parse_args()))
 

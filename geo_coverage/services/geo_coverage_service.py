@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from shapely import STRtree, prepare
 from shapely.geometry import LineString, Point, shape
 
+from core.coverage import confirmed_match
 from core.date_utils import parse_timestamp
 from core.job_serialization import serialize_job_payload
 from core.jobs import resolve_job_reference
@@ -57,17 +58,21 @@ class _GeometryProjection(BaseModel):
     endTime: datetime | None = None
     gps: dict[str, Any] | None = None
     matchedGps: dict[str, Any] | None = None
+    matchStatus: str | None = None
+    matchConfidence: float | None = None
+    matched_at: datetime | None = None
 
 
 def _select_trip_geometry(trip: Trip | _GeometryProjection) -> dict[str, Any] | None:
     """
     Return the best geometry for geo coverage processing.
 
-    Prefer map-matched geometry when it is a supported type; otherwise
-    fall back to raw trip GPS if available.
+    Use the same match quality policy as street credit, including failed rematches.
     """
     matched = trip.matchedGps
-    if _is_supported_geojson_geometry(matched):
+    if _is_supported_geojson_geometry(matched) and confirmed_match(
+        trip.matchStatus, trip.matched_at, trip.matchConfidence
+    ):
         return matched
 
     raw = trip.gps

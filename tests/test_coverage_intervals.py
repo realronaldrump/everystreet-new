@@ -188,3 +188,68 @@ def test_discoveries_attribute_a_closed_hole_to_the_drive_that_closed_it():
         {"start": 0.0, "end": 0.5, "first_driven_at": 1},
         {"start": 0.5, "end": 1.0, "first_driven_at": 2},
     ]
+
+
+def test_point_contacts_cannot_become_traveled_length_by_snapping():
+    assert union_intervals([[0.003, 0.003], [0.999, 0.999]], tolerance=0.01) == []
+    assert not match(
+        {"road": LineString([(0, 0), (100, 0)])}, LineString([(0.8, 0), (1.1, 0)])
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("sample_x", [[0, 100], [0, 10, 37, 52, 99, 100]])
+def test_local_competition_switches_at_exact_margin_independent_of_sampling(
+    reverse, sample_x
+):
+    # Offsets 1 + .06x and 7 - .06x are within 75 cm from x=43.75 to 56.25.
+    trace = [(x, 0) for x in sample_x]
+    result = match(
+        {
+            "a": LineString([(0, 1), (100, 7)]),
+            "b": LineString([(100, 1), (0, 7)]),
+        },
+        LineString(trace[::-1] if reverse else trace),
+    )
+    assert set(result) == {"a", "b"}
+    for evidence in result.values():
+        assert len(evidence["intervals"]) == 1
+        assert evidence["intervals"][0] == pytest.approx([0, 0.4375])
+        assert evidence["max_offset_meters"] == pytest.approx(3.625)
+
+
+def test_crossing_zero_offset_does_not_hide_the_ambiguous_band():
+    result = match(
+        {
+            "main": LineString([(0, 0), (100, 0)]),
+            "cross": LineString([(0, -5), (100, 5)]),
+        },
+        LineString([(0, 0), (100, 0)]),
+    )
+    assert set(result) == {"main"}
+    first, second = result["main"]["intervals"]
+    assert first == pytest.approx([0, 0.425])
+    assert second == pytest.approx([0.575, 1])
+
+
+def test_clipped_sloping_leg_reverses_exactly_and_stays_on_the_right_arm():
+    road = LineString([(0, 0), (100, 0), (100, 6), (0, 6)])
+    result = match({"turn": road}, LineString([(80, 6), (40, 6)]))
+    assert result["turn"]["intervals"][0] == pytest.approx([126 / 206, 166 / 206])
+    sloped = match(
+        {"road": LineString([(0, 0), (100, 10)])}, LineString([(70, 0), (20, 0)])
+    )
+    assert sloped["road"]["intervals"][0] == pytest.approx([0.2, 0.7])
+    assert sloped["road"]["max_offset_meters"] == pytest.approx(7)
+
+
+@pytest.mark.parametrize(
+    ("trace", "expected"),
+    [
+        (LineString([(0, 0), (95, 0)]), 0.95),
+        (MultiLineString([[(0, 0), (85, 0)], [(100, 0), (100, 40)]]), 0.85),
+    ],
+)
+def test_stop_or_unconnected_junction_cannot_complete_a_road(trace, expected):
+    result = match({"road": LineString([(0, 0), (100, 0)])}, trace)
+    assert result["road"]["intervals"][0] == pytest.approx([0, expected])

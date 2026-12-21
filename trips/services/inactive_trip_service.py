@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from core.cache import invalidate_cache_prefixes
+from core.coverage import coverage_search_bounds
 from core.spatial import bboxes_intersect, extract_line_sequences
 from core.trip_map_cache import bump_trip_map_revision
 from db.models import CoverageArea, Job, Trip
@@ -260,7 +261,7 @@ class InactiveTripService:
             if area_bbox is None:
                 fallback.append(area)
                 continue
-            if bboxes_intersect(trip_bbox, area_bbox):
+            if bboxes_intersect(trip_bbox, coverage_search_bounds(area_bbox)):
                 matched.append(area)
 
         return matched or fallback or areas

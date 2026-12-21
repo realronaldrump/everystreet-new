@@ -1667,7 +1667,9 @@ def _segment_streets(
             line_m = transform(to_meters, line)
             total_length = line_m.length
 
-            if total_length < MAX_SEGMENT_LENGTH_METERS:
+            if not math.isfinite(total_length) or total_length <= 0:
+                continue
+            if total_length <= MAX_SEGMENT_LENGTH_METERS:
                 # Keep as single segment
                 segments.append(
                     {
@@ -1735,7 +1737,7 @@ def _segment_streets(
 
 def _total_segment_miles(segments: list[dict[str, Any]]) -> float:
     """Return the total persisted length for generated street segments."""
-    return sum(float(segment["length_miles"]) for segment in segments)
+    return math.fsum(float(segment["length_miles"]) for segment in segments)
 
 
 def _extract_line_segment(

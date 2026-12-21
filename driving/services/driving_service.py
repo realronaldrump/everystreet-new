@@ -1,6 +1,7 @@
 import logging
 import math
 from collections import defaultdict
+from itertools import pairwise
 from typing import Any
 
 from beanie import PydanticObjectId
@@ -14,17 +15,17 @@ from core.spatial import (
     GeometryService,
     coerce_coordinate_pair,
     extract_line_sequences,
-    segment_midpoint,
+    geodesic_distance_meters,
 )
 from core.trip_query_spec import apply_trip_record_filters
 from core.trip_source_policy import enforce_bouncie_source
 from db.models import CoverageArea, CoverageState, Street, Trip
+from street_coverage.intervals import missing_intervals
 from tracking.services.tracking_service import TrackingService
 
 logger = logging.getLogger(__name__)
 
 CLUSTER_DISTANCE_M = 120.0
-MIN_GRID_SCALE = 0.01
 
 
 class DrivingNavigationRequest(BaseModel):
@@ -66,7 +67,9 @@ async def _resolve_coverage_area(
 
 def _segment_midpoint_coords(
     geometry: dict[str, Any] | None,
+    intervals=(),
 ) -> tuple[float, float] | None:
+    """Target the middle of the longest unfinished stretch, in physical distance."""
     sequences = extract_line_sequences(geometry, include_point=True)
     coords = sequences[0] if sequences else []
     if not coords:
@@ -78,10 +81,18 @@ def _segment_midpoint_coords(
             return None
         return pair[0], pair[1]
 
-    normalized = [pair for coord in coords if (pair := coerce_coordinate_pair(coord))]
-    if len(normalized) < 2:
+    gaps = missing_intervals(intervals)
+    if not gaps:
         return None
-    return segment_midpoint([[lon, lat] for lon, lat in normalized])
+    start, end = max(gaps, key=lambda pair: pair[1] - pair[0])
+    lengths = [geodesic_distance_meters(*a, *b) for a, b in pairwise(coords)]
+    remaining = math.fsum(lengths) * (start + end) / 2
+    for (a, b), length in zip(pairwise(coords), lengths, strict=True):
+        if length > 0 and remaining <= length:
+            fraction = remaining / length
+            return (a[0] + (b[0] - a[0]) * fraction, a[1] + (b[1] - a[1]) * fraction)
+        remaining -= length
+    return None
 
 
 def _estimate_linestring_length_m(geometry: dict[str, Any] | None) -> float:
@@ -110,6 +121,7 @@ def _estimate_linestring_length_m(geometry: dict[str, Any] | None) -> float:
 
 async def _load_undriven_segments(area: CoverageArea) -> list[dict[str, Any]]:
     covered_miles = {}
+    intervals = {}
     driven_segment_ids = set()
     undriveable_segment_ids = set()
     # CoverageState may omit explicit "undriven" rows; only fetch the
@@ -121,6 +133,7 @@ async def _load_undriven_segments(area: CoverageArea) -> list[dict[str, Any]]:
         },
     ):
         covered_miles[state.segment_id] = state.covered_length_miles
+        intervals[state.segment_id] = state.intervals
         if state.status == "driven":
             driven_segment_ids.add(state.segment_id)
         elif state.status == "undriveable":
@@ -136,8 +149,14 @@ async def _load_undriven_segments(area: CoverageArea) -> list[dict[str, Any]]:
         if street.segment_id in undriveable_segment_ids:
             continue
 
+        midpoint = _segment_midpoint_coords(
+            street.geometry, intervals.get(street.segment_id, [])
+        )
+        if midpoint is None:
+            continue
         segments.append(
             {
+                "midpoint": midpoint,
                 "segment_id": street.segment_id,
                 "street_name": street.street_name,
                 "geometry": street.geometry or {},
@@ -163,7 +182,7 @@ def _find_nearest_segment(
     best_distance = None
 
     for segment in segments:
-        midpoint = _segment_midpoint_coords(segment.get("geometry"))
+        midpoint = segment.get("midpoint")
         if not midpoint:
             continue
 
@@ -194,9 +213,14 @@ def _cluster_segments(
     if not segments:
         return []
 
-    lat_deg = threshold_m / 111320.0
-    lon_scale = max(math.cos(math.radians(current_lat)), MIN_GRID_SCALE)
-    lon_deg = threshold_m / (111320.0 * lon_scale)
+    # The grid is a broad phase for the same great-circle distance used below.
+    # Its cell width depends on the streets, even when starting in another state.
+    lat_deg = math.degrees(threshold_m / GeometryService.EARTH_RADIUS_M)
+    max_lat = max(
+        (abs(s["midpoint"][1]) for s in segments if s.get("midpoint")), default=0
+    )
+    lon_scale = math.cos(math.radians(min(90, max_lat + lat_deg)))
+    lon_deg = lat_deg / max(1e-8, lon_scale)
 
     if lat_deg <= 0 or lon_deg <= 0:
         return []
@@ -501,7 +525,7 @@ class DrivingService:
                     status_code=404,
                     detail="Requested segment not found or already driven.",
                 )
-            target_midpoint = _segment_midpoint_coords(target_segment.get("geometry"))
+            target_midpoint = target_segment["midpoint"]
             if not target_midpoint:
                 raise HTTPException(
                     status_code=404,
@@ -564,24 +588,11 @@ class DrivingService:
                 "message": f"No undriven streets found in {area.display_name}.",
             }
 
-        prepared_segments = []
-        for segment in undriven_segments:
-            midpoint = _segment_midpoint_coords(segment.get("geometry"))
-            if not midpoint:
-                continue
-            prepared_segments.append({**segment, "midpoint": midpoint})
-
-        if not prepared_segments:
-            return {
-                "status": "no_streets",
-                "message": f"No routable streets found in {area.display_name}.",
-            }
-
         top_n = max(top_n, 1)
         min_cluster_size = max(min_cluster_size, 1)
 
         clusters = _cluster_segments(
-            prepared_segments,
+            undriven_segments,
             current_lon,
             current_lat,
             threshold_m=CLUSTER_DISTANCE_M,

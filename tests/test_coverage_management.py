@@ -8,10 +8,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from beanie import PydanticObjectId
 from coverage_helpers import area_with_streets, coverage_database, drive
+
 from core.coverage import (
+    _build_backfill_trip_query,
     backfill_coverage_for_area,
     update_coverage_for_trip,
-    _build_backfill_trip_query,
 )
 from db.models import CoverageArea, CoverageDriveEvent, CoverageState, Job, Street, Trip
 from street_coverage import ingestion as coverage_ingestion
@@ -24,6 +25,7 @@ from street_coverage.stats import update_area_stats
 async def coverage_db(monkeypatch):
     database = await coverage_database()
     from beanie import init_beanie
+
     from db.models import ALL_DOCUMENT_MODELS
 
     await init_beanie(database=database, document_models=ALL_DOCUMENT_MODELS)
@@ -533,3 +535,39 @@ async def test_ingestion_pipeline_respects_cancelled_job(
     assert area_after is not None
     assert area_after.status == "error"
     assert area_after.last_error == "Cancelled by user"
+
+
+async def test_latest_drive_ignores_unmatched_trips_and_retracts_corrections(
+    coverage_db,
+):
+    area, ids = await area_with_streets([1])
+    road = (await Street.find_one({"segment_id": ids[0]})).geometry
+    day = datetime(2025, 1, 1, tzinfo=UTC)
+    first = await _trace_trip(road, day)
+    second = await _trace_trip(road, datetime(2025, 1, 2, tzinfo=UTC))
+    away = {"type": "LineString", "coordinates": [[-106.95, 39], [-106.95, 39.001]]}
+    await _trace_trip(away, datetime(2025, 1, 3, tzinfo=UTC))
+    await backfill_coverage_for_area(area.id, trip_mode="regular")
+    current = await CoverageArea.get(area.id)
+    assert current.last_coverage_trip_at == second.endTime
+    second.gps = away
+    await second.save()
+    await update_coverage_for_trip(second.model_dump(), second.id, "regular")
+    assert (await CoverageArea.get(area.id)).last_coverage_trip_at == first.endTime
+
+
+async def test_trace_just_outside_area_can_match_border_road(coverage_db):
+    area, ids = await area_with_streets([1])
+    await area.set({"bounding_box": [-107, 39, -106.99, 39.01]})
+    raw = {
+        "type": "LineString",
+        "coordinates": [[-107.00005, 39], [-107.00005, 39.001]],
+    }
+    trip = await _trace_trip(raw, datetime(2025, 1, 1, tzinfo=UTC))
+    await update_coverage_for_trip(trip.model_dump(), trip.id, "regular")
+    event = await CoverageDriveEvent.find_one({"trip_id": trip.id})
+    assert event.segment_ids == ids
+    polygon = _build_backfill_trip_query(area)["$or"][0]["gps"]["$geoIntersects"][
+        "$geometry"
+    ]
+    assert polygon["coordinates"][0][0][0] < -107.00005

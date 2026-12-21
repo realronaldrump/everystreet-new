@@ -57,9 +57,14 @@ def area_metrics(
     if eligible < -1e-9 or driven_length_miles > eligible + 1e-9:
         raise ValueError("Covered length exceeds the eligible street inventory")
     eligible = max(0.0, eligible)
+    if total_segments == undriveable_segments and eligible <= 1e-9:
+        eligible = 0.0
     covered = max(0.0, min(driven_length_miles, eligible))
     remaining = max(0.0, eligible - covered)
     remaining_segments = total_segments - driven_segments - undriveable_segments
+    # Independent sums can leave one floating-point unit behind on a finished area.
+    if remaining_segments == 0 and remaining <= 1e-9:
+        covered, remaining = eligible, 0.0
     return {
         "total_segments": total_segments,
         "total_length_miles": total_length_miles,
@@ -132,13 +137,16 @@ def state_from_evidence(street, events, override=None) -> dict[str, Any] | None:
     )
     if not evidence and override is None:
         return None
-    first = min((event.driven_at for event in evidence), default=None)
     last = max((event.driven_at for event in evidence), default=None)
     latest = max(
         evidence, key=lambda event: (event.driven_at, str(event.trip_id)), default=None
     )
     if override:
-        first = last = override.marked_at if override.status == "driven" else None
+        last = (
+            max(override.marked_at, last or override.marked_at)
+            if override.status == "driven"
+            else None
+        )
     sources = sorted({event.geometry_source for event in evidence})
     timeline = [
         (event.driven_at, event.segment_intervals[street.segment_id])

@@ -701,3 +701,35 @@ async def test_mcp_area_history_replays_published_partial_credit(
     ).structuredContent
     assert result["rows"][0]["trip_count"] == 1
     assert result["rows"][0]["first_traversal"] == result["rows"][0]["last_traversal"]
+
+
+async def test_rematch_refreshes_border_evidence_and_publishes_consistent_journal(
+    area_and_trip,
+):
+    from core.coverage import backfill_coverage_for_area, update_coverage_for_trip
+    from street_coverage.maintenance import audit_area
+
+    area, trip, segment_id = area_and_trip
+    await area.set({"bounding_box": [-107, 39, -106.9, 39.01]})
+    # Four meters outside the area, alongside a road on the west boundary.
+    await trip.set(
+        {
+            "matchStatus": "matched:linestring",
+            "matchedGps": {
+                "type": "LineString",
+                "coordinates": [[-107.00005, 39], [-107.00005, 39.005]],
+            },
+        }
+    )
+    await update_coverage_for_trip(trip.model_dump(), trip.id, "both")
+    event = await CoverageDriveEvent.find_one({"trip_id": trip.id})
+    assert event.segment_ids == [segment_id]
+    assert event.segment_intervals[segment_id][0][1] == pytest.approx(0.5, abs=0.0001)
+    await event.set(
+        {"input_revision": "superseded", "segment_intervals": {segment_id: [[0, 1]]}}
+    )
+    await backfill_coverage_for_area(area.id, trip_mode="both")
+    audit = await audit_area(await CoverageArea.get(area.id))
+    assert audit["consistent"], audit["errors"]
+    assert audit["journal_miles"] == pytest.approx(0.5, abs=0.0001)
+    assert audit["area_version"] == area.area_version

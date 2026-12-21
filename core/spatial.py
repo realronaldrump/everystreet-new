@@ -656,7 +656,7 @@ def geodesic_distance_meters(
 def _line_length_meters(coords: list[tuple[float, float]]) -> float:
     if len(coords) < 2:
         return 0.0
-    lons, lats = zip(*coords, strict=False)
+    lons, lats = zip(*(point[:2] for point in coords), strict=True)
     return abs(GEOD.line_length(lons, lats))
 
 

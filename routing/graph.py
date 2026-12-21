@@ -591,7 +591,11 @@ def try_match_osmid(
         return None
 
     best_edge: EdgeRef | None = None
-    best_dist = float("inf")
+    # Adjacent graph edges often share a way ID and touch at one endpoint.
+    # Minimum line distance is zero for all of them. Rank how well the edge
+    # follows this segment, without penalizing a longer parent graph edge.
+    probes = [seg_line.interpolate(t, normalized=True) for t in (0, 0.25, 0.5, 0.75, 1)]
+    best_rank = (float("inf"), float("inf"))
 
     for u, v, k in candidates:
         edge_line = edge_linestring(
@@ -605,13 +609,13 @@ def try_match_osmid(
         if not edge_line:
             continue
 
-        d_units = edge_line.distance(seg_line)
-        d_ft = graph_units_to_feet(G, d_units)
-        if d_ft < best_dist:
-            best_dist = d_ft
+        distances = [edge_line.distance(point) for point in probes]
+        rank = max(distances), math.fsum(distances)
+        if rank < best_rank:
+            best_rank = rank
             best_edge = (u, v, k)
 
-    if best_edge and best_dist <= MAX_OSM_MATCH_DISTANCE_FT:
+    if best_edge and graph_units_to_feet(G, best_rank[0]) <= MAX_OSM_MATCH_DISTANCE_FT:
         return best_edge
 
     return None
@@ -719,17 +723,16 @@ def reverse_candidates_for_edge(
     """Find plausible reverse edges v->u (keys) if present."""
     if not G.has_edge(v, u):
         return []
-    # Try to match by osmid when possible; otherwise return all reverse edges.
-    try:
-        fwd = G.edges[u, v, key]
-        f_osmid = fwd.get("osmid") or fwd.get("id")
-        revs: list[EdgeRef] = []
-        for rk, rdata in G[v][u].items():
-            r_osmid = rdata.get("osmid") or rdata.get("id")
-            if f_osmid is not None and r_osmid == f_osmid:
-                revs.append((v, u, rk))
-        if revs:
-            return revs
-        return [(v, u, rk) for rk in G[v][u]]
-    except Exception:
-        return [(v, u, rk) for rk in G[v][u]]
+    # A different carriageway between the same junctions cannot satisfy this
+    # requirement. The inventory only deduplicates coincident road geometries.
+    forward = edge_linestring(G, u, v, key)
+    if forward is None:
+        return []
+    options = []
+    for reverse_key in G[v][u]:
+        if u == v and key == reverse_key:
+            continue
+        reverse = edge_linestring(G, v, u, reverse_key)
+        if reverse is not None and forward.equals(reverse):
+            options.append((v, u, reverse_key))
+    return options

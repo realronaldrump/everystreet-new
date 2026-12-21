@@ -6,7 +6,7 @@ import json
 from shapely.geometry import shape
 
 from core.date_utils import normalize_to_utc_datetime
-from street_coverage.matching import MATCHING_VERSION
+from street_coverage.matching import MATCH_ALGORITHM_REVISION, MATCHING_VERSION
 
 
 def _stored_timestamp(value):
@@ -49,6 +49,7 @@ def trip_input_revision(trip: dict) -> str:
         _stored_timestamp(sample.get("timestamp")) if isinstance(sample, dict) else None
         for sample in trip.get("coordinates") or []
     ]
-    return hashlib.sha256(
+    digest = hashlib.sha256(
         json.dumps(fields, sort_keys=True, separators=(",", ":"), default=str).encode()
     ).hexdigest()
+    return f"{MATCH_ALGORITHM_REVISION}:{digest}"
