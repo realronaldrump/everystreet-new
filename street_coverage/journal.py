@@ -181,6 +181,10 @@ def _build_read_model(area, streets, states, events, notes):
             continue
         before = cumulative
         cumulative += gain
+        # A completed area's sequential sum can fall a few floating-point
+        # units either side of the independently summed inventory.
+        if area.is_complete and math.isclose(cumulative, eligible, rel_tol=1e-12):
+            cumulative = eligible
         name_miles = defaultdict(float)
         for sid, miles in gains.items():
             name_miles[street_by_id[sid].street_name or "Unnamed road"] += miles
@@ -194,8 +198,8 @@ def _build_read_model(area, streets, states, events, notes):
                 "new_segments": completed,
                 "touched_segments": len(gains),
                 "new_miles": gain,
-                "coverage_before": 100 * before / eligible if eligible else 0.0,
-                "coverage_after": 100 * cumulative / eligible if eligible else 0.0,
+                "coverage_before": before / eligible * 100 if eligible else 0.0,
+                "coverage_after": cumulative / eligible * 100 if eligible else 0.0,
                 "resulting_miles": cumulative,
                 "street_names": [
                     name
@@ -323,7 +327,9 @@ def _build_read_model(area, streets, states, events, notes):
     for bucket in road_classes.values():
         denominator = bucket["total_miles"] - bucket["undriveable_miles"]
         bucket["coverage_percentage"] = (
-            100 * bucket["driven_miles"] / denominator if denominator else 0.0
+            min(1.0, bucket["driven_miles"] / denominator) * 100
+            if denominator > 0
+            else 0.0
         )
     rankings = sorted(
         (row for row in named.values() if row["trip_count"]),
@@ -696,7 +702,7 @@ async def get_journal_payload(area_id, *, range_key="all", timezone="UTC"):
         query["occurred_at"] = {"$gte": start}
     contributions = [
         row.data
-        for row in await CoverageJournalEntry.find(query).sort("occurred_at").to_list()
+        for row in await CoverageJournalEntry.find(query).sort("order").to_list()
     ]
     streets, segments, _ = await _period_rankings(rollup, start)
     for row in [*streets, *segments]:

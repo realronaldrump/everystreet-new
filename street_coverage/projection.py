@@ -214,6 +214,7 @@ async def project_segments(area, segment_ids, session, *, replace_all=False):
     }
     operations = []
     new_complete = []
+    changed_segments = 0
     covered_delta = 0.0
     driven_delta = excluded_delta = 0
     excluded_length_delta = 0.0
@@ -222,6 +223,12 @@ async def project_segments(area, segment_ids, session, *, replace_all=False):
         before, after = old.get(sid), next_states[sid]
         before_status = before.status if before else "undriven"
         after_status = after["status"] if after else "undriven"
+        # Count changes to the covered stretches, including losses, partial
+        # progress, and equal-length shifts. Replaying a match is a no-op.
+        if before_status != after_status or (before.intervals if before else []) != (
+            after["intervals"] if after else []
+        ):
+            changed_segments += 1
         covered_delta += (after["covered_length_miles"] if after else 0.0) - (
             before.covered_length_miles if before else 0.0
         )
@@ -307,6 +314,7 @@ async def project_segments(area, segment_ids, session, *, replace_all=False):
         )
     return {
         "newly_driven_segment_ids": new_complete,
+        "segments_updated": changed_segments,
         "covered_miles_delta": covered_delta,
         "metrics": metrics,
         "states": next_states,

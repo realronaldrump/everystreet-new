@@ -405,6 +405,17 @@ def _raise_cancelled() -> None:
     raise asyncio.CancelledError
 
 
+def _format_backfill_message(state):
+    processed = state.get("processed_trips", 0)
+    total = state.get("total_trips")
+    matched = state.get("matched_trips", 0)
+    progress = f"{processed:,}/{total:,}" if total else f"{processed:,}"
+    message = f"Processed {progress} trips, matched {matched:,}"
+    if "segments_updated" in state:
+        message += f", updated {state['segments_updated']:,} segments"
+    return message
+
+
 async def _run_backfill_pipeline(
     area_id: PydanticObjectId,
     job_id: PydanticObjectId,
@@ -455,18 +466,6 @@ async def _run_backfill_pipeline(
 
         await job.set(updates)
 
-    def format_backfill_message(state: dict[str, Any]) -> str:
-        processed = int(state.get("processed_trips", 0) or 0)
-        total = state.get("total_trips")
-        matched = int(state.get("matched_trips", 0) or 0)
-        segments = int(state.get("segments_updated", 0) or 0)
-        if isinstance(total, int) and total > 0:
-            return (
-                f"Matching trips: {processed:,}/{total:,} "
-                f"(matched {matched:,}, segments {segments:,})"
-            )
-        return f"Matching trips: {processed:,} (matched {matched:,}, segments {segments:,})"
-
     selected_trip_mode = await get_effective_coverage_trip_mode(trip_mode)
 
     try:
@@ -500,7 +499,7 @@ async def _run_backfill_pipeline(
             await update_job(
                 stage="Backfill",
                 progress=progress,
-                message=format_backfill_message(backfill_state),
+                message=_format_backfill_message(backfill_state),
             )
 
         segments_updated = await backfill_coverage_for_area(
@@ -889,26 +888,8 @@ async def _run_ingestion_pipeline(
             "processed_trips": 0,
             "total_trips": None,
             "matched_trips": 0,
-            "segments_updated": 0,
         }
         last_backfill_progress = BACKFILL_PROGRESS_START
-
-        def format_backfill_message(state: dict[str, Any]) -> str:
-            processed = state.get("processed_trips", 0)
-            total = state.get("total_trips")
-            matched = state.get("matched_trips", 0)
-            updated = state.get("segments_updated", 0)
-
-            if isinstance(total, int):
-                trip_part = f"Trips processed: {processed:,}/{total:,}"
-            else:
-                trip_part = f"Trips processed: {processed:,}"
-
-            return (
-                f"{trip_part} | "
-                f"Trips matched: {matched:,} | "
-                f"Segments updated: {updated:,}"
-            )
 
         async def handle_backfill_progress(stats: dict[str, Any]) -> None:
             nonlocal last_backfill_progress
@@ -931,7 +912,7 @@ async def _run_ingestion_pipeline(
             await update_job(
                 stage="Matching historical trips",
                 progress=progress,
-                message=format_backfill_message(backfill_state),
+                message=_format_backfill_message(backfill_state),
                 stage_key="backfill",
                 metrics={
                     "processed_trips": int(processed),
@@ -954,7 +935,7 @@ async def _run_ingestion_pipeline(
         await update_job(
             stage="Matching historical trips",
             progress=BACKFILL_PROGRESS_END,
-            message=format_backfill_message(backfill_state),
+            message=_format_backfill_message(backfill_state),
             stage_key="backfill",
             metrics={
                 "processed_trips": int(backfill_state.get("processed_trips", 0)),

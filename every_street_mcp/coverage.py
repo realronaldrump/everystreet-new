@@ -124,6 +124,9 @@ async def coverage_data(area_id, low, high, tz, *, include_repeats=False):
     before, after, rows = replay(contributions, names, low, high, tz)
     area = rollup.data["area"]
     total = area["driveable_length_miles"]
+    # A sequential history sum and the eligible inventory sum may differ by
+    # one floating-point unit even when every street is complete.
+    before, after = min(before, total), min(after, total)
     if include_repeats:
         credited = {row["trip_id"] for row in rows}
         for visit in await journal_rows(rollup, "visit", low, high):
@@ -157,7 +160,7 @@ async def coverage_data(area_id, low, high, tz, *, include_repeats=False):
     def snapshot(miles):
         return {
             "driven_miles": miles,
-            "percentage": 100 * miles / total if total else None,
+            "percentage": miles / total * 100 if total else None,
         }
 
     return {
@@ -175,7 +178,7 @@ async def coverage_data(area_id, low, high, tz, *, include_repeats=False):
         "before": snapshot(before),
         "after": snapshot(after),
         "new_miles": after - before,
-        "percentage_point_change": 100 * (after - before) / total if total else None,
+        "percentage_point_change": (after - before) / total * 100 if total else None,
         "method": rollup.data["methodology"],
         "window": window_info(low, high, tz.key),
     }, rows

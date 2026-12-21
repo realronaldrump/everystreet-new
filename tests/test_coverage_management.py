@@ -571,3 +571,24 @@ async def test_trace_just_outside_area_can_match_border_road(coverage_db):
         "$geometry"
     ]
     assert polygon["coordinates"][0][0][0] < -107.00005
+
+
+async def test_backfill_counts_partial_changes_and_retractions_once(coverage_db):
+    area, ids = await area_with_streets([1])
+    half = {"type": "LineString", "coordinates": [[-107, 39], [-107, 39.0005]]}
+    trip = await _trace_trip(half, datetime(2025, 1, 1, tzinfo=UTC))
+    progress = []
+
+    async def report(state):
+        progress.append(state)
+
+    changed = await backfill_coverage_for_area(
+        area.id, trip_mode="regular", progress_callback=report
+    )
+    assert changed == progress[-1]["segments_updated"] == 1
+    assert "segments_updated" not in progress[0]
+    assert (await CoverageArea.get(area.id)).driven_segments == 0
+    assert await backfill_coverage_for_area(area.id, trip_mode="regular") == 0
+    await trip.delete()
+    assert await backfill_coverage_for_area(area.id, trip_mode="regular") == 1
+    assert await CoverageState.find_one({"segment_id": ids[0]}) is None

@@ -551,7 +551,6 @@ async def backfill_coverage_for_area(
                         "processed_trips": processed,
                         "total_trips": total,
                         "matched_trips": len(events),
-                        "segments_updated": 0,
                         "trip_mode": mode,
                     }
                 )
@@ -622,11 +621,11 @@ async def backfill_coverage_for_area(
                     "processed_trips": processed,
                     "total_trips": total,
                     "matched_trips": len(events),
-                    "segments_updated": result["metrics"]["driven_segments"],
+                    "segments_updated": result["segments_updated"],
                     "trip_mode": mode,
                 }
             )
-        return len(result["newly_driven_segment_ids"])
+        return result["segments_updated"]
     finally:
         await collection.update_one(
             {"_id": area_id, "coverage_rebuild_token": token},

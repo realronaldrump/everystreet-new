@@ -140,3 +140,21 @@ async def test_history_attributes_a_closed_hole_and_reconciles_exactly(journal_d
     assert [row["new_miles"] for row in payload["series"]] == [0.5, 0.5]
     assert payload["series"][-1]["new_segments"] == 1
     assert payload["series"][-1]["coverage_percentage"] == 100
+
+
+async def test_complete_history_respects_the_exact_inventory_ceiling(journal_db):
+    from zoneinfo import ZoneInfo
+
+    from every_street_mcp.coverage import coverage_data
+
+    area, ids = await area_with_streets([0.3, 0.2, 0.1])
+    # Sum the contributions in a different order than the inventory.
+    for day, sid in enumerate(reversed(ids), start=1):
+        await drive(area, {sid: [[0, 1]]}, datetime(2026, 1, day, tzinfo=UTC))
+    await rebuild_journal_rollup(area.id)
+    journal = await get_journal_payload(area.id)
+    assert journal["series"][-1]["coverage_percentage"] == 100
+    snapshot, _ = await coverage_data(str(area.id), None, None, ZoneInfo("UTC"))
+    assert snapshot["after"]["percentage"] == 100
+    assert snapshot["percentage_point_change"] == 100
+    assert snapshot["after"]["driven_miles"] == snapshot["driveable_miles"]
