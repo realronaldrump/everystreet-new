@@ -42,6 +42,22 @@ def _cut(line, pieces, projection, decimals):
         yield piece, _rounded(transform(inverse, geometry), decimals)
 
 
+def status_parts(street, state, projection):
+    """Split a map line by status without subdividing it by discovery date."""
+    sid = street["segment_id"]
+    status = state.get("status", "undriven")
+    intervals = state.get("intervals")
+    if status != "undriven" or not intervals:
+        yield sid, status, street["geometry"]
+        return
+    pieces = [(a, b, "driven") for a, b in intervals]
+    pieces.extend((a, b, "undriven") for a, b in missing_intervals(intervals))
+    for i, (piece, geometry) in enumerate(
+        _cut(shape(street["geometry"]), pieces, projection, None)
+    ):
+        yield f"{sid}:{i}", piece[2], geometry
+
+
 def feature_parts(feature, projection=None, *, decimals=None):
     properties = feature["properties"]
     sid = properties["segment_id"]

@@ -59,3 +59,22 @@ async def test_coverage_bundle_revision_changes_when_coverage_changes(bundle_db)
     assert after.headers["etag"] != before.headers["etag"]
     statuses = {row["id"]: row["status"] for row in after.json()["segments"]}
     assert statuses[ids[1]] == "driven"
+
+
+async def test_partial_coverage_splits_before_filtering_and_preserves_parent(bundle_db):
+    area, ids = await area_with_streets([1])
+    await drive(area, {ids[0]: [[0.1, 0.8]]})
+    async with _client() as client:
+        path = f"/api/map/coverage/areas/{area.id}/bundle"
+        both = (await client.get(path)).json()
+        missing = (await client.get(path, params={"status": "undriven"})).json()
+        driven = (await client.get(path, params={"status": "driven"})).json()
+    assert both["segment_count"] == missing["segment_count"] == 1
+    assert len({row["id"] for row in both["segments"]}) == 3
+    assert {row["segment_id"] for row in both["segments"]} == set(ids)
+    assert len(missing["segments"]) == 2
+    assert len(driven["segments"]) == 1
+    assert driven["segments"][0]["bbox"] == pytest.approx(
+        [-107, 39.0001, -107, 39.0008], abs=1e-7, rel=0
+    )
+    assert all(row["status"] == "undriven" for row in missing["segments"])

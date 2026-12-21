@@ -253,3 +253,18 @@ def test_clipped_sloping_leg_reverses_exactly_and_stays_on_the_right_arm():
 def test_stop_or_unconnected_junction_cannot_complete_a_road(trace, expected):
     result = match({"road": LineString([(0, 0), (100, 0)])}, trace)
     assert result["road"]["intervals"][0] == pytest.approx([0, expected])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_two_branches_driven_on_distinct_visits_to_the_same_junction(reverse):
+    # A shallow split at the east end leaves just over a meter ambiguous.
+    # The return pass reaches that end directly, long after the first visit.
+    upper = [(0, 0), (35, 24), (70, 23), (100, 0)]
+    lower = [(0, 0), (40, 0), (80, 0), (100, 0)]
+    roads = {"upper": LineString(upper), "lower": LineString(lower)}
+    points = [(-30, 0), *upper, (130, 0), *reversed(lower), (-30, 0)]
+    result = match(roads, LineString(points[::-1] if reverse else points))
+    assert result["lower"]["intervals"] == [[0, 1]]
+    assert result["upper"]["intervals"] == [[0, 1]]
+    # Driving only the upper branch cannot complete the parallel branch.
+    assert set(match(roads, LineString([(-30, 0), *upper, (130, 0)]))) == {"upper"}

@@ -44,7 +44,9 @@ export class DrivingNavigationAPI {
    * @returns {Promise<Object>} GeoJSON FeatureCollection of undriven streets
    */
   fetchUndrivenStreets(areaId) {
-    return apiClient.get(`/api/coverage/areas/${areaId}/streets/all?status=undriven`);
+    return apiClient.get(
+      `/api/coverage/areas/${areaId}/streets/all?status=undriven&render_parts=true`
+    );
   }
 
   /**

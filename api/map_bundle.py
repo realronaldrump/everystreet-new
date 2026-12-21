@@ -26,10 +26,11 @@ from core.date_utils import ensure_utc
 from core.math_utils import calculate_circular_average_hour
 from core.redis import get_shared_redis
 from core.serialization import serialize_utc_datetime
-from core.spatial import GeometryService, flatten_line_coordinates
+from core.spatial import GeometryService
 from core.trip_map_cache import TRIP_MAP_CACHE_PREFIX, get_trip_map_revision
 from core.trip_query_spec import TripQuerySpec
 from db.models import CoverageArea, CoverageState, Street, Trip
+from street_coverage.rendering import local_projection, status_parts
 from trips.serialization import TripSerializer
 from trips.services.trip_cost_service import TripCostService
 from trips.services.trip_map_geometry import (
@@ -45,7 +46,7 @@ router = APIRouter(prefix="/api/map", tags=["map-bundles"])
 
 _EARTH_RADIUS_M = 6_371_000.0
 COVERAGE_BUNDLE_CACHE_PREFIX = "coverage_map_bundle"
-COVERAGE_BUNDLE_VERSION = 2
+COVERAGE_BUNDLE_VERSION = 3
 
 
 class EncodedGeometryLOD(BaseModel):
@@ -102,6 +103,7 @@ class CoverageAreaSummary(BaseModel):
 
 class CoverageMapFeature(BaseModel):
     id: str
+    segment_id: str
     status: str
     name: str | None = None
     bbox: list[float]
@@ -387,13 +389,9 @@ def _build_trip_map_summary(features: list[dict[str, Any]]) -> dict[str, Any]:
             max_speed = max(max_speed, trip_max_speed)
 
     avg_distance = (
-        total_distance / valid_distance_count
-        if valid_distance_count
-        else 0.0
+        total_distance / valid_distance_count if valid_distance_count else 0.0
     )
-    avg_speed = (
-        (paired_distance / paired_duration) * 3600 if paired_duration else 0.0
-    )
+    avg_speed = (paired_distance / paired_duration) * 3600 if paired_duration else 0.0
     avg_start_hour = (
         calculate_circular_average_hour(local_start_hours)
         if local_start_hours
@@ -411,40 +409,46 @@ def _build_trip_map_summary(features: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _coverage_features(
     streets: list[dict[str, Any]],
-    state_map: dict[str, str],
+    state_map: dict[str, dict[str, Any]],
     status_filter: str,
 ) -> tuple[list[CoverageMapFeature], list[list[float]]]:
     features: list[CoverageMapFeature] = []
     feature_bboxes: list[list[float]] = []
+    projection = local_projection(
+        street["geometry"]
+        for street in streets
+        if state_map.get(street["segment_id"], {}).get("status") == "undriven"
+    )
     for street in streets:
-        segment_id = street["segment_id"]
-        segment_status = state_map.get(segment_id, "undriven")
-        if status_filter == "undriven" and segment_status != "undriven":
-            continue
-
-        coords = flatten_line_coordinates(street.get("geometry"))
-        if len(coords) < 2:
-            continue
-
-        bbox = bbox_for_coords(coords)
-        feature_bboxes.append(bbox)
-
-        medium = simplify_line_meters(coords, tolerance_m=2.0)
-        low = simplify_line_meters(coords, tolerance_m=8.0)
-
-        features.append(
-            CoverageMapFeature(
-                id=segment_id,
-                status=segment_status,
-                name=street.get("street_name"),
-                bbox=bbox,
-                geom=EncodedGeometryLOD(
-                    full=encode_polyline6(coords),
-                    medium=encode_polyline6(medium),
-                    low=encode_polyline6(low),
-                ),
-            ),
-        )
+        sid = street["segment_id"]
+        for part_id, status_value, geometry in status_parts(
+            street, state_map.get(sid, {}), projection
+        ):
+            if status_filter != "all" and status_value != status_filter:
+                continue
+            coords = [list(point[:2]) for point in geometry["coordinates"]]
+            if len(coords) < 2:
+                continue
+            bbox = bbox_for_coords(coords)
+            feature_bboxes.append(bbox)
+            features.append(
+                CoverageMapFeature(
+                    id=part_id,
+                    segment_id=sid,
+                    status=status_value,
+                    name=street.get("street_name"),
+                    bbox=bbox,
+                    geom=EncodedGeometryLOD(
+                        full=encode_polyline6(coords),
+                        medium=encode_polyline6(
+                            simplify_line_meters(coords, tolerance_m=2.0)
+                        ),
+                        low=encode_polyline6(
+                            simplify_line_meters(coords, tolerance_m=8.0)
+                        ),
+                    ),
+                )
+            )
     return features, feature_bboxes
 
 
@@ -503,6 +507,7 @@ async def get_trip_map_bundle(
         "mode": mode,
         "coverage_area_id": coverage_clip.area_id or "",
         "clip_to_coverage": coverage_clip.enabled,
+        "clip_version": 2,
         "path_version": TRIP_MAP_PATH_VERSION,
         "cost_version": 1,
         "time_zone_version": 1,
@@ -682,14 +687,15 @@ async def get_coverage_map_bundle(
         "area_version": area.area_version,
     }
     state_query: dict[str, Any] = {"area_id": area_id}
-    if status_filter in {"all", "undriven"}:
-        state_query["status"] = {"$in": ["driven", "undriveable"]}
-    else:
-        state_query["status"] = status_filter
+    if status_filter == "driven":
+        state_query["covered_length_miles"] = {"$gt": 0}
+    elif status_filter == "undriveable":
+        state_query["status"] = "undriveable"
     state_map = {
-        doc["segment_id"]: doc["status"]
+        doc["segment_id"]: doc
         async for doc in CoverageState.get_pymongo_collection().find(
-            state_query, projection={"_id": 0, "segment_id": 1, "status": 1}
+            state_query,
+            projection={"_id": 0, "segment_id": 1, "status": 1, "intervals": 1},
         )
     }
     if status_filter not in {"all", "undriven"}:
@@ -733,7 +739,7 @@ async def get_coverage_map_bundle(
             if len(area.bounding_box) == 4
             else merge_bboxes(feature_bboxes) or [0.0, 0.0, 0.0, 0.0]
         ),
-        segment_count=len(features),
+        segment_count=len({feature.segment_id for feature in features}),
         segments=features,
     )
 

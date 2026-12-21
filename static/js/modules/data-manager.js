@@ -263,9 +263,11 @@ const dataManager = {
     loadingManager.pulse(`Loading ${label}...`);
 
     try {
-      const params = status ? new URLSearchParams({ status }).toString() : "";
+      // Split partial streets before filtering, so a gap never paints its entire parent.
+      const params = new URLSearchParams({ render_parts: "true" });
+      if (status) params.set("status", status);
       const data = await utils.fetchWithRetry(
-        CONFIG.API.coverageAreaAllStreets(selectedLocationId, params),
+        CONFIG.API.coverageAreaAllStreets(selectedLocationId, params.toString()),
         {},
         CONFIG.API.retryAttempts,
         CONFIG.API.cacheTime,

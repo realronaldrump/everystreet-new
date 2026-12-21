@@ -332,8 +332,9 @@ export class DrivingNavigation {
 
         this.ui.updateProgress(100, "Loaded undriven streets!");
         setTimeout(() => this.ui.hideProgressContainer(), 1000);
+        const parents = new Set(driveableFeatures.map((f) => f.properties.segment_id));
         this.ui.setStatus(
-          `Loaded ${driveableFeatures.length} undriven segments in ${this.selectedArea.display_name || "Unknown"}.`
+          `Loaded ${parents.size} undriven segments in ${this.selectedArea.display_name || "Unknown"}.`
         );
       } else {
         this.ui.hideProgressContainer();

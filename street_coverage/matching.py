@@ -18,13 +18,14 @@ from typing import Any
 import numpy as np
 import shapely
 from shapely.geometry import LineString
+from shapely.ops import substring
 
 from street_coverage.intervals import continuity_tolerance, union_intervals
 
 # The persisted interval schema is unchanged. A new algorithm revision invalidates
 # cached trip matches without hiding published evidence while other areas refresh.
 MATCHING_VERSION = "coverage-intervals-v3"
-MATCH_ALGORITHM_REVISION = 4
+MATCH_ALGORITHM_REVISION = 5
 MAX_LOCAL_ANGLE_DEGREES = 45
 AMBIGUITY_METERS = 0.75
 TRACE_BATCH_SIZE = 512
@@ -163,7 +164,12 @@ def match_projected_intervals(
         local = defaultdict(list)
         edges = []
         frames = []
+        starts = []
+        distance = 0.0
         for a, b in pairwise(line.coords):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            length = math.hypot(dx, dy)
+            distance += length
             if bounds is not None and (
                 max(a[0], b[0]) < west
                 or min(a[0], b[0]) > east
@@ -171,9 +177,8 @@ def match_projected_intervals(
                 or min(a[1], b[1]) > north
             ):
                 continue
-            dx, dy = b[0] - a[0], b[1] - a[1]
-            length = math.hypot(dx, dy)
             if length > EPSILON:
+                starts.append(distance - length)
                 edges.append(LineString([a, b]))
                 frames.append((a[0], a[1], dx / length, dy / length, length))
         for first in range(0, len(edges), TRACE_BATCH_SIZE):
@@ -189,13 +194,22 @@ def match_projected_intervals(
                 candidates[edge_index].extend(
                     _candidates(road, legs[road], frames[first + edge_index], tolerance)
                 )
-            for choices in candidates.values():
+            for index, choices in candidates.items():
+                origin = starts[first + index]
                 for best, start, end in _winning_pieces(choices):
                     road = best.road
-                    low, high = sorted((best.along_road(start), best.along_road(end)))
+                    # Keep the specific visit and direction that earned each
+                    # endpoint. Projecting onto the entire trace picks the first
+                    # occurrence even when the road was driven on a later pass.
+                    a, b = (start, end) if best.scale > 0 else (end, start)
                     length = lengths[road]
                     local[road].append(
-                        [max(0.0, low / length), min(1.0, high / length)]
+                        (
+                            max(0.0, best.along_road(a) / length),
+                            min(1.0, best.along_road(b) / length),
+                            origin + a,
+                            origin + b,
+                        )
                     )
                     offsets[road] = max(
                         offsets[road], abs(best.at(start)), abs(best.at(end))
@@ -203,10 +217,7 @@ def match_projected_intervals(
 
         for road, parts in local.items():
             street = geometries[road]
-            merged = union_intervals(parts)
-            intervals[road].extend(
-                _extend_to_junctions(street, merged, line, tolerance)
-            )
+            intervals[road].extend(_extend_to_junctions(street, parts, line, tolerance))
 
     result = {}
     for road, parts in intervals.items():
@@ -223,32 +234,40 @@ def match_projected_intervals(
     return result
 
 
-def _extend_to_junctions(street, merged, trace, tolerance):
-    """A through turn can cut a corner. A stop short of the end cannot."""
+def _extend_to_junctions(street, parts, trace, tolerance):
+    """Check only the approach or exit adjoining the evidence on this pass."""
+    merged = union_intervals(part[:2] for part in parts)
     if not merged:
         return merged
     length = street.length
-    merged = [list(interval) for interval in merged]
     for at_start in (True, False):
         start, end = merged[0] if at_start else merged[-1]
         position = start if at_start else end
         gap = (position if at_start else 1.0 - position) * length
         if (
-            gap <= EPSILON
+            gap < continuity_tolerance(length) * length
             or gap > JUNCTION_REACH_METERS
             or (end - start) * length
             < max(gap, min(JUNCTION_EVIDENCE_METERS, length / 2))
         ):
             continue
         node = shapely.Point(street.coords[0] if at_start else street.coords[-1])
-        if trace.distance(node) > tolerance:
-            continue
-        anchor = street.interpolate(position, normalized=True)
-        traveled = abs(trace.project(anchor) - trace.project(node))
-        if traveled <= EPSILON or traveled > gap + 2 * tolerance:
-            continue
-        if at_start:
-            merged[0][0] = 0.0
-        else:
-            merged[-1][1] = 1.0
+        for low, high, entry, exit_at in parts:
+            if abs((low if at_start else high) - position) > 1e-9:
+                continue
+            anchor, interior = (entry, exit_at) if at_start else (exit_at, entry)
+            direction = 1 if anchor > interior else -1
+            limit = max(
+                0.0, min(trace.length, anchor + direction * (gap + 2 * tolerance))
+            )
+            if abs(limit - anchor) <= EPSILON:
+                continue
+            approach = substring(trace, anchor, limit)
+            if approach.distance(node) > tolerance or approach.project(node) <= EPSILON:
+                continue
+            if at_start:
+                merged[0][0] = 0.0
+            else:
+                merged[-1][1] = 1.0
+            break
     return merged

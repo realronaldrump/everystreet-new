@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -298,3 +299,15 @@ def test_invalid_boundary_returns_422_and_does_not_query_trips() -> None:
         "Coverage area boundary is not a valid polygon and cannot be used for clipping."
     )
     assert _FakeTripModel.received_queries == []
+
+
+def test_clipped_trip_mileage_counts_both_passes_through_a_boundary():
+    from shapely.geometry import box
+
+    from core.coverage_clip import CoverageClipContext, clip_geojson_lines
+
+    context = CoverageClipContext(enabled=True, coverage_geometry=box(-1, -1, 1, 1))
+    track = {"type": "LineString", "coordinates": [[-2, 0], [0, 0], [-2, 0]]}
+    geometry, miles = clip_geojson_lines(track, context)
+    assert geometry["type"] == "MultiLineString"
+    assert miles == pytest.approx(2 * 111319.49 / 1609.344)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -11,9 +12,11 @@ from typing import Any, Literal
 from fastapi import BackgroundTasks, HTTPException, status
 from pydantic import BaseModel
 from shapely import STRtree, prepare
-from shapely.geometry import LineString, Point, shape
+from shapely.geometry import Point, shape
 
+from core.constants import METERS_TO_MILES
 from core.coverage import confirmed_match
+from core.coverage_clip import traveled_parts
 from core.date_utils import parse_timestamp
 from core.job_serialization import serialize_job_payload
 from core.jobs import resolve_job_reference
@@ -103,23 +106,12 @@ def _record_visit(
 
 def miles_inside(geometry, boundary) -> float:
     """Clip independent path portions so retraced edges keep their multiplicity."""
-    if geometry.geom_type == "Point" or not boundary.intersects(geometry):
-        return 0.0
-    if boundary.covers(geometry):
-        return geodesic_length_meters(geometry) / 1609.344
-    if geometry.geom_type == "MultiLineString":
-        return sum(miles_inside(line, boundary) for line in geometry.geoms)
-    # Avoid a polygon intersection per GPS edge. Split only non-simple paths,
-    # pruning entire subpaths as soon as they are inside or outside.
-    if len(geometry.coords) > 2 and not geometry.is_simple:
-        middle = len(geometry.coords) // 2
-        return miles_inside(
-            LineString(geometry.coords[: middle + 1]), boundary
-        ) + miles_inside(LineString(geometry.coords[middle:]), boundary)
-    clipped = geometry.intersection(boundary)
-    if clipped.geom_type == "GeometryCollection":
-        return sum(geodesic_length_meters(part) for part in clipped.geoms) / 1609.344
-    return geodesic_length_meters(clipped) / 1609.344
+    return (
+        math.fsum(
+            geodesic_length_meters(part) for part in traveled_parts(geometry, boundary)
+        )
+        * METERS_TO_MILES
+    )
 
 
 def _record_boundary_visits(

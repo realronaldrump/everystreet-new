@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from shapely.geometry import mapping, shape
+from shapely.geometry import LineString, MultiLineString, mapping, shape
 
 from core.constants import METERS_TO_MILES
 from core.spatial import (
@@ -106,6 +106,30 @@ def apply_clip_prefilter(
     return query
 
 
+def traveled_parts(geometry, boundary):
+    """Yield each pass through the boundary, preserving repeated road travel."""
+    if geometry.geom_type == "Point" or not boundary.intersects(geometry):
+        return
+    if geometry.geom_type == "MultiLineString":
+        for line in geometry.geoms:
+            yield from traveled_parts(line, boundary)
+    elif boundary.covers(geometry):
+        yield geometry
+    elif len(geometry.coords) > 2 and not geometry.is_simple:
+        # Intersecting a whole out-and-back line collapses coincident edges.
+        # Bisect only non-simple paths, pruning subpaths outside the polygon.
+        middle = len(geometry.coords) // 2
+        yield from traveled_parts(LineString(geometry.coords[: middle + 1]), boundary)
+        yield from traveled_parts(LineString(geometry.coords[middle:]), boundary)
+    else:
+        clipped = clip_lines_to_polygon(geometry, boundary)
+        if clipped is not None:
+            if clipped.geom_type == "LineString":
+                yield clipped
+            else:
+                yield from clipped.geoms
+
+
 def clip_geojson_lines(
     geometry: dict[str, Any] | None,
     context: CoverageClipContext,
@@ -129,9 +153,10 @@ def clip_geojson_lines(
     if line_geometry.is_empty:
         return None, None
 
-    clipped_lines = clip_lines_to_polygon(line_geometry, context.coverage_geometry)
-    if clipped_lines is None or clipped_lines.is_empty:
+    parts = list(traveled_parts(line_geometry, context.coverage_geometry))
+    if not parts:
         return None, None
+    clipped_lines = parts[0] if len(parts) == 1 else MultiLineString(parts)
 
     coverage_miles: float | None = None
     try:
@@ -162,4 +187,5 @@ __all__ = [
     "clip_line_geometry",
     "parse_clip_bool",
     "resolve_coverage_clip_context",
+    "traveled_parts",
 ]

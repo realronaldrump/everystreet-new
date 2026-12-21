@@ -45,7 +45,9 @@ export class OptimalRouteAPI {
 
   async loadStreetNetwork(areaId) {
     try {
-      const data = await apiClient.get(`/api/coverage/areas/${areaId}/streets/all`);
+      const data = await apiClient.get(
+        `/api/coverage/areas/${areaId}/streets/all?render_parts=true`
+      );
 
       if (!data.features || !Array.isArray(data.features)) {
         throw new Error("Invalid street data format");
