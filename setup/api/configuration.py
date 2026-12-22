@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -24,32 +25,40 @@ async def get_service_health() -> dict[str, Any]:
     return await SetupService.get_service_health()
 
 
+async def _count_containers() -> tuple[bool, int, str]:
+    """Return whether Docker answers, how many containers it lists, and any error."""
+    try:
+        payload = await list_docker_containers()
+    except Exception as exc:
+        return False, 0, str(exc)
+    return True, len(payload.get("containers", [])), ""
+
+
 @router.get("/status/overview", response_model=dict[str, Any])
 @api_route(logger)
 async def get_status_overview() -> dict[str, Any]:
     """Return a summarized operations overview for the status dashboard."""
-    health = await SetupService.get_service_health()
-    map_services = await get_map_services_status(force_refresh=True)
-    tasks_snapshot = await _build_task_snapshot()
-    setup_status = await SetupService.get_setup_status()
+    (
+        health,
+        map_services,
+        tasks_snapshot,
+        setup_status,
+        storage,
+        containers,
+    ) = await asyncio.gather(
+        SetupService.get_service_health(),
+        get_map_services_status(force_refresh=True),
+        _build_task_snapshot(),
+        SetupService.get_setup_status(),
+        AdminService.get_storage_info(),
+        _count_containers(),
+    )
+    docker_available, container_count, docker_detail = containers
 
     tasks = tasks_snapshot.get("tasks", {}) if isinstance(tasks_snapshot, dict) else {}
     statuses = [task.get("status") for task in tasks.values() if task]
     running_count = sum(1 for status in statuses if status in {"RUNNING", "PENDING"})
     failed_count = sum(1 for status in statuses if status == "FAILED")
-
-    storage = await AdminService.get_storage_info()
-
-    docker_available = False
-    docker_detail = ""
-    container_count = 0
-    try:
-        container_payload = await list_docker_containers()
-        containers = container_payload.get("containers", [])
-        container_count = len(containers)
-        docker_available = True
-    except Exception as exc:
-        docker_detail = str(exc)
 
     bouncie_step = setup_status.get("steps", {}).get("bouncie", {})
     integrations_summary = (

@@ -8,6 +8,7 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -684,9 +685,11 @@ async def get_map_services_status(force_refresh: bool = False) -> dict[str, Any]
             "total_size_mb": total_size,
         }
 
-    health = await check_service_health(force_refresh=force_refresh)
-    nominatim_container = await check_container_status("nominatim")
-    valhalla_container = await check_container_status("valhalla")
+    health, nominatim_container, valhalla_container = await asyncio.gather(
+        check_service_health(force_refresh=force_refresh),
+        check_container_status("nominatim"),
+        check_container_status("valhalla"),
+    )
     geocoding_ready = bool(health.nominatim_healthy)
     routing_ready = bool(health.valhalla_healthy)
     is_building = config.status in {

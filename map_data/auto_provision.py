@@ -63,7 +63,42 @@ async def detect_trip_states() -> dict[str, Any]:
     collection = Trip.get_pymongo_collection()
     cursor = collection.find(
         enforce_bouncie_source({"gps": {"$exists": True, "$ne": None}}),
-        {"gps": 1, "destinationGeoPoint": 1, "_id": 0},
+        {
+            # Full tracks run to thousands of points; only three are sampled.
+            "gps": {
+                "type": "$gps.type",
+                "coordinates": {
+                    "$cond": [
+                        {
+                            "$and": [
+                                {"$eq": ["$gps.type", "LineString"]},
+                                {"$gt": [{"$size": "$gps.coordinates"}, 3]},
+                            ],
+                        },
+                        [
+                            {"$first": "$gps.coordinates"},
+                            {
+                                "$arrayElemAt": [
+                                    "$gps.coordinates",
+                                    {
+                                        "$toInt": {
+                                            "$divide": [
+                                                {"$size": "$gps.coordinates"},
+                                                2,
+                                            ],
+                                        },
+                                    },
+                                ],
+                            },
+                            {"$last": "$gps.coordinates"},
+                        ],
+                        "$gps.coordinates",
+                    ],
+                },
+            },
+            "destinationGeoPoint": 1,
+            "_id": 0,
+        },
     )
     async for trip_doc in cursor:
         trip_states: set[str] = set()
@@ -342,10 +377,17 @@ async def get_auto_provision_status() -> dict[str, Any]:
             ),
         }
 
-    health = await check_service_health()
-    nominatim_container = await check_container_status("nominatim")
-    valhalla_container = await check_container_status("valhalla")
-    detection = await detect_trip_states()
+    (
+        health,
+        nominatim_container,
+        valhalla_container,
+        detection,
+    ) = await asyncio.gather(
+        check_service_health(),
+        check_container_status("nominatim"),
+        check_container_status("valhalla"),
+        detect_trip_states(),
+    )
 
     detected_states = set(detection["detected_states"])
     missing_states = list(detected_states - configured_states)

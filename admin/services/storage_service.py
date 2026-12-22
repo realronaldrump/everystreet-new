@@ -313,11 +313,16 @@ class StorageService:
                 )
             docker_error = "Docker unavailable"
         else:
+            inspections: list[tuple[dict[str, Any] | None, str | None]] = []
             if volume_names:
-                volume_sizes, _ = await _get_volume_sizes()
+                (volume_sizes, _), *inspections = await asyncio.gather(
+                    _get_volume_sizes(),
+                    *(_inspect_volume(volume_name) for volume_name in volume_names),
+                )
             found_labels: set[str] = set()
-            for volume_name in volume_names:
-                inspect, error = await _inspect_volume(volume_name)
+            for volume_name, (inspect, error) in zip(
+                volume_names, inspections, strict=True
+            ):
                 labels = inspect.get("Labels") or {} if inspect else {}
                 volume_label = labels.get(
                     "com.docker.compose.volume",

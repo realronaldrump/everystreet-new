@@ -272,7 +272,6 @@ export default function initLandingPage({ signal, cleanup, api } = {}) {
       records.update({ insights: null, gas: null });
     }
     const insightsParams = tripQuery();
-    insightsParams.set("include_movement", "false");
     const [insights, gas] = await Promise.allSettled([
       featureApi.get(`/api/driving-insights?${insightsParams}`),
       featureApi.get(withQuery("/api/gas-statistics")),
@@ -375,18 +374,20 @@ export default function initLandingPage({ signal, cleanup, api } = {}) {
       updateMastheadDate(els);
       updateLogHeading(els.logHeading);
       markFrequentTiles();
-      // Trips first: the newest one gives the weather its location.
-      await loadRecentTrips();
+      const recentTrips = loadRecentTrips();
       await Promise.all([
         loadMetrics(),
         loadRecords(),
         loadCountyStats(),
         loadCoverage(),
         checkLiveTracking(),
-        loadWeather(els.weatherChip, {
-          location: lastKnownLocation,
-          fetchRaw: (url, options) => featureApi.raw(url, options),
-        }),
+        // The newest trip gives the weather its location.
+        recentTrips.then(() =>
+          loadWeather(els.weatherChip, {
+            location: lastKnownLocation,
+            fetchRaw: (url, options) => featureApi.raw(url, options),
+          })
+        ),
       ]);
     } catch (error) {
       if (!isPageAbort(error)) {
