@@ -23,6 +23,10 @@ export const MAP_TERRITORY_SETTING_EVENT = "es:map-territory-setting-changed";
 
 const LAYER_ID = "territory";
 const SOURCE_ID = "territory-cells";
+// Stays above the zoom where the globe flattens: a heatmap covers the trips on
+// the globe, whatever its place in the layer order.
+const MIN_ZOOM = 8;
+const MAX_ZOOM = 15;
 
 let drawnCells = null;
 
@@ -67,7 +71,7 @@ function territoryPaint() {
     "heatmap-weight": ["case", ["boolean", ["feature-state", "unreached"], false], 0, 1],
     // About 700 yards either side of a road, held to a visible width when
     // zoomed far out.
-    "heatmap-radius": ["interpolate", ["exponential", 2], ["zoom"], 4, 3, 8, 6, 9, 9, 14, 280],
+    "heatmap-radius": ["interpolate", ["exponential", 2], ["zoom"], MIN_ZOOM, 6, 9, 9, 14, 280],
     "heatmap-color": [
       "interpolate",
       ["linear"],
@@ -85,8 +89,21 @@ function territoryPaint() {
       1,
       tint,
     ],
-    // On a single street there is only territory in sight; let it go.
-    "heatmap-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 1, 15, 0],
+    // Across whole states the tint would only muddy the trips, and on a
+    // single street there is nothing else in sight.
+    "heatmap-opacity": [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      MIN_ZOOM,
+      0,
+      MIN_ZOOM + 1,
+      1,
+      13.5,
+      1,
+      MAX_ZOOM,
+      0,
+    ],
   };
 }
 
@@ -117,7 +134,8 @@ function drawTerritory() {
       id: LAYER_ID,
       type: "heatmap",
       source: SOURCE_ID,
-      maxzoom: 15,
+      minzoom: MIN_ZOOM,
+      maxzoom: MAX_ZOOM,
       paint: territoryPaint(),
     },
     SHEET_RELIEF_ID

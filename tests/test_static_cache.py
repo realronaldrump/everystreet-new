@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+import pytest
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from core.static_files import (
@@ -39,3 +40,23 @@ def test_unversioned_scripts_revalidate(tmp_path: Path) -> None:
     assert "cache-control" not in client.get("/static/car.webp").headers
     assert client.get("/static-v/7/app.js").headers["cache-control"] == IMMUTABLE
     assert client.get("/static-v/6/app.js").headers["cache-control"] == REVALIDATE
+
+
+@pytest.mark.asyncio
+async def test_a_missing_file_is_not_cached_until_a_deploy_adds_it() -> None:
+    from app import not_found_handler
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/static-v/8/js/new.js",
+            "headers": [],
+            "query_string": b"",
+            "server": ("testserver", 80),
+            "scheme": "http",
+        }
+    )
+    response = await not_found_handler(request, HTTPException(404))
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"

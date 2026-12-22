@@ -334,6 +334,8 @@ async def not_found_handler(request: Request, exc: HTTPException):
     return JSONResponse(
         status_code=status.HTTP_404_NOT_FOUND,
         content={"error": "Endpoint not found", "detail": exc.detail},
+        # A CDN would otherwise keep answering for a file the next deploy adds.
+        headers={"Cache-Control": "no-store"},
     )
 
 

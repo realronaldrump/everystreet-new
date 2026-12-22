@@ -192,7 +192,8 @@ the back of a manual, with dots leading each name to its figure.
 - Ground near a recorded trip is tinted in `--basemap-territory-rgb` with a
   crisp `--basemap-territory-edge` border, never a glow. It lies under the
   relief and roads so that trips stay the strongest marks on the sheet. It is
-  a View switch, and it steps aside for 3D terrain, which it cannot follow.
+  a View switch, it shows from the scale of a city, and it steps aside for 3D
+  terrain, which it cannot follow.
 - The trip log is the strip along the foot of the Map: miles driven over the
   selected dates, on the relief plate's play button and scale. Playing or
   scrubbing inks trips in the order they were driven and grows the territory
