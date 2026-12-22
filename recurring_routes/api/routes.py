@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -21,6 +22,7 @@ from recurring_routes.models import (
     BuildRecurringRoutesRequest,
     PatchRecurringRouteRequest,
 )
+from recurring_routes.services.builder import PlaceLookupIndex
 from recurring_routes.services.fingerprint import extract_trip_geometry
 from recurring_routes.services.place_pair_analysis import analyze_place_pair
 from recurring_routes.services.service import (
@@ -29,7 +31,6 @@ from recurring_routes.services.service import (
     coerce_place_id,
     compute_trips_per_week,
     extract_location_label,
-    find_place_id_for_point,
     normalize_hex_color,
     resolve_places_by_ids,
     serialize_route_detail_with_place_links,
@@ -51,12 +52,16 @@ router = APIRouter()
 
 
 async def _build_route_list_summary(
-    routes: list[RecurringRoute],
+    query: dict[str, Any],
     *,
     imei: str | None = None,
 ) -> dict[str, Any]:
-    route_by_id = {str(route.id): route for route in routes if route.id is not None}
-    route_ids = [route.id for route in routes if route.id is not None]
+    route_ids = [
+        row["_id"]
+        for row in await aggregate_to_list(
+            RecurringRoute, [{"$match": query}, {"$project": {"_id": 1}}]
+        )
+    ]
     if route_ids:
         trip_query = enforce_bouncie_source(
             apply_trip_record_filters(
@@ -131,7 +136,7 @@ async def _build_route_list_summary(
         default=None,
     )
     most_frequent = (
-        route_by_id.get(str(most_frequent_row.get("_id")))
+        await RecurringRoute.get(most_frequent_row["_id"])
         if most_frequent_row
         else None
     )
@@ -140,7 +145,7 @@ async def _build_route_list_summary(
     )
 
     return {
-        "route_count": len(routes),
+        "route_count": len(route_ids),
         "trip_count": total_trips,
         "total_miles": total_miles if distance_trip_count == total_trips else None,
         "total_hours": (
@@ -258,13 +263,14 @@ async def list_recurring_routes(
         imei=imei,
     )
 
-    cursor = (
+    route_docs, summary = await asyncio.gather(
         RecurringRoute.find(query)
         .sort([("is_pinned", -1), ("trip_count", -1), ("last_start_time", -1)])
         .skip(offset)
         .limit(limit)
+        .to_list(),
+        _build_route_list_summary(query, imei=str(imei).strip() if imei else None),
     )
-    route_docs = [r async for r in cursor]
 
     needs_centroid_lookup = any(
         (
@@ -279,7 +285,7 @@ async def list_recurring_routes(
         )
         for route in route_docs
     )
-    all_places: list[Place] = (
+    place_lookup = PlaceLookupIndex(
         await Place.find_all().to_list() if needs_centroid_lookup else []
     )
 
@@ -291,18 +297,18 @@ async def list_recurring_routes(
 
         if (
             not start_place_id
-            and all_places
+            and place_lookup
             and isinstance(route.start_centroid, list)
             and route.start_centroid
         ):
-            start_place_id = find_place_id_for_point(route.start_centroid, all_places)
+            start_place_id = place_lookup.find_place_id_for_point(route.start_centroid)
         if (
             not end_place_id
-            and all_places
+            and place_lookup
             and isinstance(route.end_centroid, list)
             and route.end_centroid
         ):
-            end_place_id = find_place_id_for_point(route.end_centroid, all_places)
+            end_place_id = place_lookup.find_place_id_for_point(route.end_centroid)
 
         if start_place_id:
             place_ids.add(start_place_id)
@@ -337,11 +343,6 @@ async def list_recurring_routes(
         item["place_links"] = {"start": start_link, "end": end_link}
         routes.append(item)
 
-    summary_routes = await RecurringRoute.find(query).to_list()
-    summary = await _build_route_list_summary(
-        summary_routes,
-        imei=str(imei).strip() if imei else None,
-    )
     return {"total": summary["route_count"], "routes": routes, "summary": summary}
 
 

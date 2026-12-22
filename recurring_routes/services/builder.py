@@ -267,7 +267,7 @@ class _PlaceLookupCandidate:
     place: Place
 
 
-class _PlaceLookupIndex:
+class PlaceLookupIndex:
     """Spatial prefilter for place endpoint resolution.
 
     Matching still delegates to find_place_id_for_point, so this only reduces
@@ -340,7 +340,7 @@ class _PlaceLookupIndex:
 
 def _resolve_missing_endpoint_place_ids(
     trip_dict: dict[str, Any],
-    place_lookup: _PlaceLookupIndex | None,
+    place_lookup: PlaceLookupIndex | None,
 ) -> None:
     """Fill missing endpoint place ids in-memory before fingerprinting."""
     if not place_lookup:
@@ -918,7 +918,7 @@ class RecurringRoutesBuilder:
 
             # Load gas fill-ups once for cost estimation.
             price_map = await TripCostService.get_fillup_price_map()
-            place_lookup = _PlaceLookupIndex(await Place.find_all().to_list())
+            place_lookup = PlaceLookupIndex(await Place.find_all().to_list())
 
             # route_key -> aggregation
             groups: dict[str, dict[str, Any]] = {}
