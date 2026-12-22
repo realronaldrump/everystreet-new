@@ -639,7 +639,8 @@ async function loadTripStats() {
 
     const [metricsResult, insightsResult] = await Promise.allSettled([
       apiGet(`${CONFIG.API.tripMetrics}?${params}`),
-      apiGet(`${CONFIG.API.drivingInsights}?${params}`),
+      // Movement analysis looks up street names, and nothing here shows them.
+      apiGet(`${CONFIG.API.drivingInsights}?${params}&include_movement=false`),
     ]);
 
     if (metricsResult.status === "rejected" && !isAbortError(metricsResult.reason)) {
