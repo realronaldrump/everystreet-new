@@ -210,7 +210,7 @@ function initSiteIndex() {
 
   document.getElementById("site-index-open").addEventListener("click", open);
   document.addEventListener("keydown", (event) => {
-    if (event.key.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey)) return;
+    if (event.key?.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey)) return;
     event.preventDefault();
     if (dialog.open) dialog.close();
     else void open();

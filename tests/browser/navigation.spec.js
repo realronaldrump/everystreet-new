@@ -105,8 +105,11 @@ test("direct details, reduced motion, and failed bundle startup remain usable", 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/trips/1");
   await page.waitForFunction(() => window.fixtureReady);
-  await expect(page.locator("#detail-dialog")).toBeVisible();
-  await page.keyboard.press("Escape");
+  const detail = page.locator("#detail-dialog");
+  await expect(detail).toBeVisible();
+  // With no page underneath, the detail is the page and must not block the header.
+  expect(await detail.evaluate((dialog) => dialog.matches(":modal"))).toBe(false);
+  await detail.locator("[data-detail-close]").click();
   await expect(page).toHaveURL(/\/trips$/);
   await page.route("**/vendor/swup.js", (route) => route.abort());
   await page.goto("/trips");

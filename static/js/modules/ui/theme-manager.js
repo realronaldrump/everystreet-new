@@ -46,6 +46,9 @@ const themeManager = {
       () => this.updateMapTheme(theme),
       () => this.syncToggles(theme),
       () => this.updateChartThemes(theme),
+      // Last, so whatever redraws on it reads the new edition's inks.
+      () =>
+        document.dispatchEvent(new CustomEvent("themeChanged", { detail: { theme } })),
     ]);
 
     if (animate && CONFIG.UI.animations.enabled) {
@@ -55,7 +58,6 @@ const themeManager = {
     }
 
     utils.setStorage(CONFIG.STORAGE_KEYS.theme, theme);
-    document.dispatchEvent(new CustomEvent("themeChanged", { detail: { theme } }));
   },
 
   updateMetaColor(theme) {

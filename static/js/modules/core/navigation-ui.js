@@ -110,7 +110,9 @@ export function createNavigationUI(navigate) {
         }
         if (dialog && !dialog.matches(":modal")) {
           dialog.removeAttribute("open");
-          dialog.showModal();
+          // Opened by its own address, a detail is the page: the header stays live.
+          if (backgroundUrl) dialog.showModal();
+          else dialog.show();
         }
         nameElement(
           document.getElementById("detail-content")?.firstElementChild,

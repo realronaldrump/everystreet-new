@@ -637,6 +637,10 @@ html:not(.light-mode) body .trips-journal-page .filter-select option {
   padding: 0 var(--space-md) var(--space-md);
 }
 
+.active-filters:not(:has(*)) {
+  display: none;
+}
+
 .filter-chip {
   display: inline-flex;
   align-items: center;

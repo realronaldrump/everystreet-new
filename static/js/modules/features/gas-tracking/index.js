@@ -4,7 +4,12 @@ import { readMapColor } from "../../core/theme-tokens.js";
 import { createMap } from "../../map-core.js";
 import confirmationDialog from "../../ui/confirmation-dialog.js";
 import notificationManager from "../../ui/notifications.js";
-import { formatVehicleName, getStorage, setStorage } from "../../utils.js";
+import {
+  formatInteger,
+  formatVehicleName,
+  getStorage,
+  setStorage,
+} from "../../utils.js";
 import { destroyFuelCharts, renderFuelCharts } from "./chart.js";
 
 /**
@@ -1363,7 +1368,7 @@ async function loadStatistics() {
     // Update stats display
     document.getElementById("total-fillups").textContent = stats.total_fillups || 0;
     document.getElementById("total-spent").textContent =
-      `$${(stats.total_cost || 0).toFixed(0)}`;
+      `$${formatInteger(stats.total_cost || 0)}`;
     document.getElementById("avg-mpg").textContent = stats.average_mpg
       ? stats.average_mpg.toFixed(1)
       : "--";

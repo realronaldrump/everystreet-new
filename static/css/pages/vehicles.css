@@ -296,16 +296,12 @@
   }
 
   .vehicle-list-cards {
-    flex-direction: row;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    padding-bottom: var(--space-2);
-    scrollbar-width: thin;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
   }
 
   .vehicle-list-card {
-    min-width: 200px;
-    flex-shrink: 0;
+    align-content: start;
   }
 
   .vehicle-lower-grid {

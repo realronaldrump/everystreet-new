@@ -18,6 +18,7 @@
 
 /* Opened by its own address, a detail has no page underneath to show. */
 body:not([data-background-route]) .detail-drawer {
+  z-index: var(--z-base);
   width: 100%;
   border-left: 0;
   box-shadow: none;
@@ -191,6 +192,13 @@ html::view-transition-group(selected-record),
 html::view-transition-group(page-heading) {
   animation-duration: 220ms;
   animation-timing-function: ease-out;
+}
+
+@media (width <= 768px) {
+  /* Clear of the bottom navigation, as .main-content is. */
+  body:not([data-background-route]) .detail-drawer {
+    padding-bottom: calc(72px + env(safe-area-inset-bottom));
+  }
 }
 
 @media (width <= 640px) {

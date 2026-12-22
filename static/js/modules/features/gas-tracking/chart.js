@@ -76,6 +76,7 @@ function draw(canvas, points, { from, to, format, label }) {
         {
           label,
           data: points,
+          clip: false,
           borderColor: line,
           pointRadius: 4,
           pointHoverRadius: 6,
@@ -91,6 +92,8 @@ function draw(canvas, points, { from, to, format, label }) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      // Room for the newest marker, which sits at the end of the span.
+      layout: { padding: { right: 6 } },
       animation: false,
       interaction: { mode: "nearest", axis: "x", intersect: false },
       plugins: {

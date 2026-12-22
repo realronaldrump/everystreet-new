@@ -19,6 +19,7 @@ import {
   escapeHtml,
   formatCurrency,
   formatDuration,
+  formatNumber,
   formatVehicleName,
   getStorage,
   isAbortError,
@@ -248,26 +249,29 @@ function updateOverviewStats({ totalMiles, totalTrips: totalTripsCount, totalHou
   const safeHours = hasHours ? Number(totalHours) : 0;
 
   if (milesEl) {
-    milesEl.textContent = hasMiles ? safeMiles.toFixed(1) : "--";
+    milesEl.textContent = hasMiles ? formatNumber(safeMiles, 1) : "--";
   }
   if (tripsEl) {
-    tripsEl.textContent = safeTrips;
+    tripsEl.textContent = formatNumber(safeTrips);
   }
   if (hoursEl) {
-    hoursEl.textContent = hasHours ? safeHours : "--";
+    hoursEl.textContent = hasHours
+      ? formatNumber(safeHours, safeHours < 10 ? 1 : 0)
+      : "--";
   }
 
   const summaryEl = document.getElementById("trips-summary-text");
   if (summaryEl) {
     const { hasAnyFilters } = getFilterState();
     const milesText = hasMiles
-      ? `${safeMiles.toFixed(1)} miles`
+      ? `${formatNumber(safeMiles, 1)} miles`
       : "mileage unavailable";
+    const tripsText = `${formatNumber(safeTrips)} trip${safeTrips === 1 ? "" : "s"}`;
 
     if (hasAnyFilters) {
-      summaryEl.innerHTML = `Showing <strong>${safeTrips} trips</strong> • <strong>${milesText}</strong>`;
+      summaryEl.innerHTML = `Showing <strong>${tripsText}</strong> • <strong>${milesText}</strong>`;
     } else {
-      summaryEl.innerHTML = `<strong>${milesText}</strong> across <strong>${safeTrips} trips</strong> in this range`;
+      summaryEl.innerHTML = `<strong>${milesText}</strong> across <strong>${tripsText}</strong> in this range`;
     }
   }
 }
@@ -663,7 +667,7 @@ async function loadTripStats() {
 
     const totalMiles = toNumber(metrics?.total_distance ?? insights?.total_distance, 0);
     const totalTripsCount = toNumber(metrics?.total_trips ?? insights?.total_trips, 0);
-    const totalHours = Math.round(toNumber(metrics?.total_duration_seconds, 0) / 3600);
+    const totalHours = toNumber(metrics?.total_duration_seconds, 0) / 3600;
 
     updateOverviewStats({
       totalMiles,
@@ -1731,7 +1735,7 @@ function updateFilteredStats() {
   const totalHours =
     summary.totalDurationSeconds === null
       ? null
-      : Math.round(Number(summary.totalDurationSeconds) / 3600);
+      : Number(summary.totalDurationSeconds) / 3600;
 
   updateOverviewStats({
     totalMiles,
