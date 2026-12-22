@@ -983,9 +983,12 @@ body[data-route="/"] .footer-content {
    inks: paper under the car and ink lines by day, a solid ground
    and cream highlight lines by night, rust for the lamps. The page
    script (features/landing/car.js) drives it along the road. */
+
+/* The car drives in over the drawing, so the frame fades it at the edge too. */
 .plate-hero-art {
   position: relative;
   overflow: hidden;
+  mask-image: linear-gradient(to right, transparent, black 5%);
 }
 
 /* The road runs off the bottom of the plate; keep it inside the frame. */

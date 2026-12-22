@@ -94,6 +94,12 @@ The pen-and-ink illustrations are inline SVG partials in
 - The Murano engraving (`.car-engraving`) masks the
   `static/images/landing/murano-*.webp` layers: ink lines, solid body, and rust
   lamps. Its license plate stays visible.
+- The home scene is laid out on the ground in metres and printed through one
+  camera (`project`), fitted to where the Murano's tires touch the road. Place
+  the road, markings, trees, and tufts with `road_course`, `beside`, and
+  `stand`, never by hand in plate units, or the road stops matching the car.
+- Small solid parts of a plate use `.pl-detail` so they print in ink in both
+  editions; `--manual-solid` disappears into the night paper.
 
 ## Component canon
 

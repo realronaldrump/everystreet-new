@@ -12,7 +12,9 @@ const EXHAUSTS = [
   [0.07, 0.8],
   [0.42, 0.87],
 ];
-const ENTRY_MAX_SCALE = 1.45;
+// The car leaves sight over this range of sizes, as it reaches the pass.
+const VANISH_SCALE = 0.016;
+const CLEAR_SCALE = 0.03;
 const ARRIVE_MS = 1700;
 const LEAVE_MS = 4200;
 const AWAY_MS = 900;
@@ -52,11 +54,7 @@ function readLane(car) {
       const scale = Math.max((s0 + s1) / 2, 0.02);
       dist.push(dist[i - 1] + Math.hypot(x1 - x0, y1 - y0) / scale);
     }
-    const entry = Math.max(
-      0,
-      lane.findIndex(([, , scale]) => scale <= ENTRY_MAX_SCALE)
-    );
-    return { lane, dist, rest, entry };
+    return { lane, dist, rest };
   } catch {
     return null;
   }
@@ -96,7 +94,6 @@ export default function initHeroCar({ signal } = {}) {
   const [anchorX, anchorY] = parseNumbers(car.dataset.anchor);
   const restDist = track.dist[track.rest];
   const endDist = track.dist[track.dist.length - 1];
-  const entryDist = track.dist[track.entry];
 
   let frame = 0;
   let state = "parked";
@@ -112,7 +109,9 @@ export default function initHeroCar({ signal } = {}) {
     car.style.transform = `translate(${tx.toFixed(3)}%, ${ty.toFixed(3)}%) rotate(${(
       rotate + tilt
     ).toFixed(2)}deg) scale(${scale.toFixed(4)})`;
-    car.style.opacity = String(clamp((scale - 0.03) / 0.09, 0, 1));
+    car.style.opacity = String(
+      clamp((scale - VANISH_SCALE) / (CLEAR_SCALE - VANISH_SCALE), 0, 1)
+    );
   }
 
   function park() {
@@ -197,9 +196,9 @@ export default function initHeroCar({ signal } = {}) {
   async function arrive() {
     state = "arriving";
     car.classList.add("is-moving");
-    apply(poseAt(track, entryDist));
+    apply(track.lane[0]);
     car.classList.add("is-ready");
-    const drove = await drive(entryDist, restDist, ARRIVE_MS, easeOutCubic);
+    const drove = await drive(0, restDist, ARRIVE_MS, easeOutCubic);
     if (!drove) {
       return;
     }

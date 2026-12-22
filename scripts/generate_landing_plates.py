@@ -17,6 +17,7 @@ elements and ``plate-car*`` for the engraved car.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import random
@@ -38,7 +39,7 @@ DEFS = """<svg class="manual-defs" width="0" height="0" aria-hidden="true" focus
     <pattern id="manual-hatch-dense" width="2.4" height="2.4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
       <line x1="0" y1="0" x2="0" y2="2.4" class="manual-hatch-line"/>
     </pattern>
-    <filter id="manual-wobble" x="-2%" y="-2%" width="104%" height="104%">
+    <filter id="manual-wobble" x="-2%" y="-2%" width="104%" height="104%" color-interpolation-filters="sRGB">
       <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="4"/>
       <feDisplacementMap in="SourceGraphic" scale="1.8" xChannelSelector="R" yChannelSelector="G"/>
     </filter>
@@ -81,39 +82,46 @@ def smooth(points, close=False, tension=1.0):
     return d + ("Z" if close else "")
 
 
-def fir(x, base, h, rnd, spread=0.3, lean=0.0):
-    """Jagged conifer silhouette; returns (outline_path, highlight_strokes)."""
-    tiers = max(4, int(h / 6.5))
+def fir(x, base, h, rnd, spread=0.24, lean=0.0):
+    """Conifer with drooping boughs; returns (outline_path, highlight_strokes)."""
+    tiers = max(3, round(h / 7.5))
     top = base - h
-    trunk_h = max(2.0, h * 0.07)
-    crown_bottom = base - trunk_h
-    span = crown_bottom - top
+    crown_bottom = base - max(1.0, h * 0.035)
+    step = (crown_bottom - top) / tiers
     left, right, lights = [], [], []
+    half_l = half_r = 0.0
     for i in range(tiers):
         t = (i + 1) / tiers
-        y_tip = top + span * t + rnd.uniform(-0.6, 1.2)
-        half = spread * h * (t**0.92) * rnd.uniform(0.82, 1.12)
-        notch_y = y_tip - span / tiers * rnd.uniform(0.45, 0.7)
-        shift = lean * (1 - t) * h
-        cx = x + shift
-        left += [(cx - half * rnd.uniform(0.3, 0.45), notch_y), (cx - half, y_tip)]
-        right += [
-            (cx + half * rnd.uniform(0.3, 0.45), notch_y),
-            (cx + half * rnd.uniform(0.86, 1.08), y_tip),
-        ]
-        if h > 36 and i > 0 and rnd.random() < 0.8:
-            lx = cx - half * rnd.uniform(0.35, 0.7)
-            lights.append(
-                f"M{n(lx)} {n(y_tip - 1.2)}l{n(half * 0.22)} {n(-span / tiers * 0.5)}"
-            )
-    tw = max(0.9, h * 0.022)
+        cx = x + lean * (1 - t) * h
+        tip = top + step * (i + 1)
+        if i:
+            # The underside of the bough above runs back in, and slightly up.
+            y_in = tip - step * rnd.uniform(1.05, 1.25)
+            left.append((cx - half_l * rnd.uniform(0.42, 0.58), y_in))
+            right.append((cx + half_r * rnd.uniform(0.42, 0.58), y_in))
+        # Boughs widen toward the ground; the lowest tuck back in.
+        reach = spread * h * t**0.85 * (0.8 if i == tiers - 1 else 1)
+        half_l = reach * rnd.uniform(0.84, 1.1)
+        half_r = reach * rnd.uniform(0.84, 1.1)
+        left.append((cx - half_l, tip + step * rnd.uniform(-0.12, 0.12)))
+        right.append((cx + half_r, tip + step * rnd.uniform(-0.12, 0.12)))
+        if h > 40 and i:
+            # Light catches the left of each bough.
+            for _ in range(1 + (i > tiers / 2)):
+                lx = cx - half_l * rnd.uniform(0.2, 0.72)
+                run = half_l * rnd.uniform(0.14, 0.24)
+                lights.append(
+                    f"M{n(lx)} {n(tip - step * rnd.uniform(0.2, 0.42))}"
+                    f"l{n(-run)} {n(run * 0.95)}"
+                )
+    tw = max(0.7, h * 0.02)
     pts = [
         (x + lean * h, top),
         *right,
-        (x + tw, crown_bottom),
+        (x + tw, crown_bottom - step * 0.08),
         (x + tw, base),
         (x - tw, base),
-        (x - tw, crown_bottom),
+        (x - tw, crown_bottom - step * 0.08),
         *left[::-1],
     ]
     return poly(pts), "".join(lights)
@@ -141,184 +149,364 @@ def tuft(x, y, s, rnd):
 W, H = 760, 470
 
 
-def _range(ridge, base, rnd, caps=(), hatch="pl-hatch", gully=True, fade=0.72):
-    out = []
-    sil = [*ridge, (ridge[-1][0], base), (ridge[0][0], base)]
-    out.append(f'<path class="pl-paper" d="{poly(sil)}"/>')
-    shade = []
-    peaks = []
+# Everything on the ground is laid out in metres (x to the right, z away from the
+# viewer) and projected with one camera. It is fitted to the three tyres the car
+# engraving shows on the ground, so the car stands on the same plane as the road.
+CAM_X, HORIZON, FOCAL, EYE = 236, 260, 820, 1.9
+CAR_HEADING = math.radians(28.3)
+CAR_CENTRE = (0.335, 10.11)
+LANE = 1.5  # centre line to the middle of the car's lane
+ROAD_HALF = 3.2
+PASS_Z = 620  # where the road goes over the hill
+
+
+def ground(z):
+    """Height of the ground: level by the car, climbing to the pass."""
+    return 0.00112 * max(0.0, z - 30) ** 1.55
+
+
+def project(x, z):
+    return CAM_X + FOCAL * x / z, HORIZON + FOCAL * (EYE - ground(z)) / z
+
+
+def at_screen(sx, z):
+    """The ground point at distance z that prints at horizontal position sx."""
+    return (sx - CAM_X) * z / FOCAL, z
+
+
+def range_faces(ridge, base, rnd, *, spacing, snow=(), gullies=True):
+    """A mountain range engraved with strokes that run down each shaded face.
+
+    Every peak gets a crooked spine. Shading starts on the spine and runs
+    parallel to the ridge beside it, thinning toward the foot of the slope.
+    """
+    out = [
+        f'<path class="pl-paper" d="{poly([*ridge, (ridge[-1][0], base), (ridge[0][0], base)])}"/>'
+    ]
+    shade = spines = snowline = lit = ""
     for i in range(1, len(ridge) - 1):
         px, py = ridge[i]
-        if py < ridge[i - 1][1] and py < ridge[i + 1][1]:
-            peaks.append((px, py))
-            j = i + 1
-            while j + 1 < len(ridge) and ridge[j + 1][1] > ridge[j][1]:
-                j += 1
-            vx, vy = ridge[j]
-            depth = (base - py) * fade
-            low = (px + (vx - px) * rnd.uniform(0.05, 0.2), py + depth)
-            mid = (vx - (vx - px) * 0.1, vy + (base - vy) * 0.35)
-            shade.append(poly([(px, py), *ridge[i + 1 : j + 1], mid, low]))
-    out.append(f'<path class="{hatch}" d="{"".join(shade)}"/>')
-    cap_paths = []
-    for px, py in peaks:
-        if (px, py) not in caps:
+        if not (py < ridge[i - 1][1] and py < ridge[i + 1][1]):
             continue
-        dep = (base - py) * 0.24
-        pts = [(px, py)]
-        k = 7
-        for s in range(1, k):
-            t = s / k
-            xx = px - dep * 0.35 + t * dep * 1.3
-            yy = (
-                py
-                + dep * (0.35 + 0.65 * math.sin(t * math.pi))
-                + rnd.uniform(-2.5, 2.5)
-            )
-            pts.append((xx, yy))
-        pts.append((px + dep * 0.9, py + dep * 0.55))
-        cap_paths.append(poly(pts))
-    if cap_paths:
-        out.append(f'<path class="pl-paper" d="{"".join(cap_paths)}"/>')
+        j = i + 1
+        while j + 1 < len(ridge) and ridge[j + 1][1] > ridge[j][1]:
+            j += 1
+        k = i - 1
+        while k > 0 and ridge[k - 1][1] > ridge[k][1]:
+            k -= 1
+        right = ridge[i : j + 1]
+        vx = right[-1][0]
+        depth = (base - py) * rnd.uniform(0.62, 0.78)
+        width = vx - px
+        knots = 6
+        spine = [(px, py)]
+        for q in range(1, knots + 1):
+            t = q / knots
+            swing = width * 0.16 * (1 if q % 2 else -0.5) * rnd.uniform(0.6, 1.2)
+            spine.append((px + swing * (0.5 + t * 0.5), py + depth * t))
+
+        def spine_x(y, spine=spine):
+            for (x0, y0), (x1, y1) in itertools.pairwise(spine):
+                if y <= y1:
+                    return x0 + (x1 - x0) * (y - y0) / (y1 - y0)
+            return spine[-1][0]
+
+        def ridge_y(x, right=right):
+            for (x0, y0), (x1, y1) in itertools.pairwise(right):
+                if x <= x1:
+                    return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+            return right[-1][1]
+
+        drop = spacing * 0.9
+        while drop < depth:
+            fade = 1 - (drop / depth) ** 1.7
+            end = px + width * min(0.97, fade * rnd.uniform(0.86, 1.08))
+            x = px
+            while x < end and x < spine_x(ridge_y(x) + drop):
+                x += 0.5
+            if end - x > 1.5:
+                bends = [q[0] for q in right if x < q[0] < end]
+                shade += poly(
+                    [(q, ridge_y(q) + drop) for q in (x, *bends, end)], close=False
+                )
+            drop += spacing * rnd.uniform(0.88, 1.12)
+        spines += poly(spine[: knots - 1], close=False)
+
+        if (px, py) in snow:
+            # A ragged snow line across the lit face.
+            foot = ridge[k]
+            level = 0.42
+            edge = (px + (foot[0] - px) * level, py + (foot[1] - py) * level)
+            sy = py + depth * 0.3
+            stop = (spine_x(sy), sy)
+            line = [edge]
+            teeth = 6
+            for q in range(1, teeth):
+                t = q / teeth
+                line.append(
+                    (
+                        edge[0] + (stop[0] - edge[0]) * t,
+                        edge[1]
+                        + (stop[1] - edge[1]) * t
+                        + (5.5 if q % 2 else -3.5) * rnd.uniform(0.6, 1.2),
+                    )
+                )
+            snowline += poly([*line, stop], close=False)
+        if gullies:
+            foot = ridge[k]
+            for _ in range(rnd.randint(2, 3)):
+                t = rnd.uniform(0.35, 0.8)
+                gx = px + (foot[0] - px) * t
+                gy = py + (foot[1] - py) * t + rnd.uniform(10, 20)
+                length = (base - gy) * rnd.uniform(0.18, 0.34)
+                lit += (
+                    f"M{n(gx)} {n(gy)}l{n(-length * 0.22)} {n(length * 0.5)}"
+                    f"l{n(length * 0.08)} {n(length * 0.5)}"
+                )
+    out.append(f'<path class="pl-line pl-hair" d="{shade}{lit}"/>')
+    out.append(f'<path class="pl-line pl-thin" d="{spines}{snowline}"/>')
     out.append(f'<path class="pl-line pl-med" d="{poly(ridge, close=False)}"/>')
-    if gully:
-        g = ""
-        for px, py in peaks:
-            for _ in range(rnd.randint(2, 4)):
-                L = (base - py) * rnd.uniform(0.16, 0.38)
-                a = math.radians(rnd.uniform(60, 120))
-                sx = px + rnd.uniform(-8, 6)
-                sy = py + rnd.uniform(3, 12)
-                g += f"M{n(sx)} {n(sy)}q{n(math.cos(a) * L * 0.4)} {n(L * 0.5)} {n(math.cos(a) * L)} {n(L)}"
-        out.append(f'<path class="pl-line pl-hair" d="{g}"/>')
     return "".join(out)
 
 
 def mountains(rnd):
     main = [
+        (60, 262),
         (96, 236),
         (140, 196),
-        (166, 204),
+        (166, 208),
         (206, 160),
-        (232, 172),
+        (232, 178),
         (272, 124),
-        (300, 140),
+        (300, 146),
         (334, 100),
-        (356, 112),
+        (356, 118),
         (396, 66),
-        (420, 80),
+        (420, 86),
         (462, 30),
-        (498, 78),
+        (498, 82),
         (520, 68),
-        (552, 100),
+        (552, 104),
         (594, 72),
         (634, 50),
-        (672, 92),
+        (672, 98),
         (698, 84),
-        (730, 112),
-        (764, 104),
+        (730, 118),
+        (770, 100),
     ]
     front = [
-        (150, 250),
+        (118, 262),
+        (150, 246),
         (196, 214),
-        (222, 222),
+        (222, 226),
         (262, 190),
-        (300, 206),
+        (300, 210),
         (344, 170),
-        (380, 196),
+        (380, 200),
         (410, 184),
-        (446, 212),
-        (520, 180),
+        (446, 216),
+        (520, 184),
         (556, 162),
-        (596, 196),
+        (596, 200),
         (640, 176),
-        (684, 200),
+        (684, 204),
         (726, 170),
-        (764, 190),
+        (770, 196),
     ]
     birds = "M540 24q4-4 8 0q4-4 8 0M572 14q3-3 6 0q3-3 6 0M516 40q3-3 6 0q3-3 6 0"
     clouds = "M150 96h58M168 102h72M612 22h66M630 28h40"
     return (
-        _range(main, 260, rnd, caps={(462, 30), (634, 50), (396, 66), (594, 72)})
-        + _range(
-            front, 262, rnd, caps=(), hatch="pl-hatch-dense", gully=False, fade=0.8
-        )
+        range_faces(main, 262, rnd, spacing=4.2, snow={(396, 66), (462, 30), (634, 50)})
+        + range_faces(front, 264, rnd, spacing=3, gullies=False)
         + f'<path class="pl-line pl-thin" d="{birds}"/>'
         + f'<path class="pl-line pl-hair" d="{clouds}"/>'
     )
 
 
+# The line where the near ground meets the mountains. It dips at the pass.
+HILL_LINE = [
+    (-10, 268),
+    (60, 258),
+    (150, 246),
+    (230, 248),
+    (300, 238),
+    (370, 240),
+    (420, 233),
+    (446, 235),
+    (476, 232),
+    (540, 236),
+    (620, 242),
+    (700, 234),
+    (770, 240),
+]
+
+
+def hill_y(x):
+    for (x0, y0), (x1, y1) in itertools.pairwise(HILL_LINE):
+        if x <= x1:
+            t = (x - x0) / (x1 - x0)
+            t = t * t * (3 - 2 * t)
+            return y0 + (y1 - y0) * t
+    return HILL_LINE[-1][1]
+
+
 def far_hills(rnd):
-    line = [
-        (80, 250),
-        (150, 238),
-        (230, 244),
-        (300, 232),
-        (380, 240),
-        (430, 236),
-        (470, 242),
-        (540, 230),
-        (620, 238),
-        (700, 226),
-        (770, 232),
-    ]
     out = [
-        f'<path class="pl-paper" d="{smooth(line)}L770 300L80 300Z"/>',
-        f'<path class="pl-line pl-thin" d="{smooth(line)}"/>',
+        f'<path class="pl-paper" d="{smooth(HILL_LINE)}L770 {H}L-10 {H}Z"/>',
+        f'<path class="pl-line pl-thin" d="{smooth(HILL_LINE)}"/>',
     ]
     trees = ""
-    x = 96
-    while x < 760:
-        if 418 < x < 492:
-            x += 6
-            continue
-        # height along the hill line
-        yb = 236 + 8 * math.sin(x / 37) + rnd.uniform(-2, 4)
-        h = rnd.uniform(9, 18) * (1.25 if x < 250 or x > 620 else 1.0)
-        p, _ = fir(x, yb + 4, h, rnd, spread=0.28)
-        trees += p
+    x = 60
+    while x < 740:
+        # Leave the pass open so the road can be seen going over it.
+        if not 414 < x < 478:
+            h = rnd.uniform(8, 17) * (1.25 if x < 250 or x > 620 else 1.0)
+            trees += fir(x, hill_y(x) + rnd.uniform(1, 6), h, rnd)[0]
         x += rnd.uniform(4.5, 9)
     out.append(f'<path class="pl-tree pl-tree-far" d="{trees}"/>')
     return "".join(out)
 
 
-def road_edges(center, widths):
-    left, right = [], []
-    for i, ((x, y), w) in enumerate(zip(center, widths, strict=False)):
-        a = center[max(0, i - 1)]
-        b = center[min(len(center) - 1, i + 1)]
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        L = math.hypot(dx, dy) or 1
-        nx, ny = -dy / L, dx / L
-        left.append((x + nx * w / 2, y + ny * w / 2))
-        right.append((x - nx * w / 2, y - ny * w / 2))
-    return left, right
+def road_course():
+    """The centre line on the ground, a point every metre or so."""
+    hx, hz = math.sin(CAR_HEADING), math.cos(CAR_HEADING)
+    # Beside the car, one lane to its left.
+    x0 = CAR_CENTRE[0] - LANE * hz
+    z0 = CAR_CENTRE[1] + LANE * hx
+    ctrl = [(x0 + hx * d, z0 + hz * d) for d in (-10, -5, 0)]
+    # Then winding up to the pass: (distance, where it prints).
+    ctrl += [
+        at_screen(sx, z)
+        for z, sx in (
+            (18, 314),
+            (28, 344),
+            (44, 374),
+            (72, 392),
+            (110, 402),
+            (160, 426),
+            (220, 466),
+            (290, 478),
+            (370, 452),
+            (450, 424),
+            (530, 430),
+            (PASS_Z, 447),
+        )
+    ]
+    dense = sample_path(ctrl, 60)
+    course = [dense[0]]
+    for point in dense[1:]:
+        gap = math.dist(point, course[-1])
+        if gap >= max(0.25, point[1] * 0.03):
+            course.append(point)
+    if course[-1] != dense[-1]:
+        course.append(dense[-1])
+    return course
+
+
+def beside(course, offset):
+    """The course moved sideways across the ground; positive is to the right."""
+    out = []
+    for i, (x, z) in enumerate(course):
+        ax, az = course[max(0, i - 1)]
+        bx, bz = course[min(len(course) - 1, i + 1)]
+        length = math.hypot(bx - ax, bz - az)
+        out.append((x + (bz - az) / length * offset, z - (bx - ax) / length * offset))
+    return out
 
 
 def sample_path(pts, steps=10):
-    """Densify a Catmull-Rom curve for edge offsetting."""
+    """Densify a Catmull-Rom curve."""
     P = [pts[0], *pts, pts[-1]]
     out = []
     for i in range(1, len(P) - 2):
         p0, p1, p2, p3 = P[i - 1], P[i], P[i + 1], P[i + 2]
         for s in range(steps):
             t = s / steps
-            t2, t3 = t * t, t * t * t
-            x = 0.5 * (
-                (2 * p1[0])
-                + (-p0[0] + p2[0]) * t
-                + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2
-                + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3
+            out.append(
+                tuple(
+                    0.5
+                    * (
+                        2 * b
+                        + (c - a) * t
+                        + (2 * a - 5 * b + 4 * c - d) * t**2
+                        + (3 * b - a - 3 * c + d) * t**3
+                    )
+                    for a, b, c, d in zip(p0, p1, p2, p3, strict=True)
+                )
             )
-            y = 0.5 * (
-                (2 * p1[1])
-                + (-p0[1] + p2[1]) * t
-                + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2
-                + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3
-            )
-            out.append((x, y))
     out.append(pts[-1])
     return out
+
+
+def along(course, start, end):
+    """The stretch of a course between two distances travelled, in metres."""
+    out = []
+    travelled = 0.0
+    for a, b in itertools.pairwise(course):
+        length = math.dist(a, b)
+        lo, hi = max(start, travelled), min(end, travelled + length)
+        if lo < hi:
+            for d in (lo, hi):
+                t = (d - travelled) / length
+                point = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                if not out or point != out[-1]:
+                    out.append(point)
+        travelled += length
+    return out
+
+
+def road_stripe(course, offset, half):
+    """A painted stripe of true width, as an outline on the plate."""
+    left = [project(*q) for q in beside(course, offset - half)]
+    right = [project(*q) for q in beside(course, offset + half)]
+    return poly(left + right[::-1])
+
+
+def on_plate(points):
+    return [q for q in points if q[1] < H + 60 and -60 < q[0] < W + 60]
+
+
+def road(rnd):
+    course = road_course()
+    total = sum(math.dist(a, b) for a, b in itertools.pairwise(course))
+    left = on_plate([project(*q) for q in beside(course, -ROAD_HALF)])
+    right = on_plate([project(*q) for q in beside(course, ROAD_HALF)])
+    out = [f'<path class="pl-road" d="{poly(left + right[::-1])}"/>']
+
+    # Worn wheel tracks: long strokes that follow the lanes.
+    wear = ""
+    d = 8.0
+    while d < 220:
+        for lane in (-LANE, LANE):
+            for wheel in (-0.8, 0.8):
+                if rnd.random() < 0.62:
+                    start = d + rnd.uniform(0, 3)
+                    stretch = along(course, start, start + rnd.uniform(1.5, 5))
+                    track = beside(stretch, lane + wheel + rnd.uniform(-0.3, 0.3))
+                    wear += poly([project(*q) for q in track], close=False)
+        d *= 1.22
+    out.append(f'<path class="pl-line pl-hair pl-wear" d="{wear}"/>')
+
+    # Edge lines, then the centre dashes: 3 m of paint in every 9, grouped
+    # further apart with distance so they stay separate marks in print.
+    paint = ""
+    for side in (-1, 1):
+        stretch = along(course, 4, total)
+        paint += road_stripe(stretch, side * (ROAD_HALF - 0.4), 0.022)
+    out.append(f'<path class="pl-edge-line" d="{paint}"/>')
+    dashes = ""
+    d = 6.2
+    while d < total - 20:
+        z = along(course, d, d + 0.1)[0][1]
+        scale = max(1.0, z / 60)
+        stretch = along(course, d, d + 3.2 * scale)
+        dashes += road_stripe(stretch, 0, 0.05 * max(1.0, z / 70))
+        d += 8.5 * scale
+    out.append(f'<path class="pl-centre-line" d="{dashes}"/>')
+
+    out.append(f'<path class="pl-line pl-med" d="{poly(left, close=False)}"/>')
+    out.append(f'<path class="pl-line pl-med" d="{poly(right, close=False)}"/>')
+    return "".join(out)
 
 
 # The engraved car (static/images/landing/murano-*.webp, made by
@@ -326,71 +514,6 @@ def sample_path(pts, steps=10):
 # units: x, y, width. The masks are 600 x 408.
 CAR_BOX = (84, 244, 304)
 CAR_ASPECT = 408 / 600
-
-# Road centre line with its width at each point: wide under the car in the
-# foreground, heading up and away, then winding into the notch in the hills.
-ROAD = [
-    (-60, 520, 470),
-    (40, 470, 400),
-    (150, 420, 310),
-    (250, 378, 220),
-    (330, 346, 150),
-    (384, 322, 100),
-    (414, 304, 68),
-    (412, 291, 48),
-    (392, 281, 35),
-    (388, 271, 26),
-    (410, 262, 18),
-    (436, 255, 13),
-    (451, 248, 9),
-    (447, 243, 5.5),
-    (451, 239, 3),
-]
-
-
-def sample_road(ctrl, steps=12):
-    pts = sample_path([(x, y) for x, y, _ in ctrl], steps)
-    widths = []
-    for i in range(len(ctrl) - 1):
-        w0, w1 = ctrl[i][2], ctrl[i + 1][2]
-        widths += [w0 + (w1 - w0) * s / steps for s in range(steps)]
-    widths.append(ctrl[-1][2])
-    return pts, widths
-
-
-def road(rnd):
-    pts, widths = sample_road(ROAD)
-    near, far = road_edges(pts, widths)
-    surface = poly(near + far[::-1])
-    out = [f'<path class="pl-road" d="{surface}"/>']
-    out.append(f'<path class="pl-line pl-med" d="{poly(near, close=False)}"/>')
-    out.append(f'<path class="pl-line pl-med" d="{poly(far, close=False)}"/>')
-    # centre dashes, spaced by perspective
-    dashes = ""
-    acc = 0.0
-    for i in range(1, len(pts)):
-        (x0, y0), (x1, y1) = pts[i - 1], pts[i]
-        seg = math.hypot(x1 - x0, y1 - y0)
-        w = widths[i]
-        period = max(3.0, w * 0.22)
-        acc += seg
-        if acc > period and w > 5:
-            acc = 0
-            dx, dy = (x1 - x0) / (seg or 1), (y1 - y0) / (seg or 1)
-            L = period * 0.5
-            dashes += f"M{n(x1)} {n(y1)}l{n(dx * L)} {n(dy * L)}"
-    out.append(f'<path class="pl-dash" d="{dashes}"/>')
-    # a few strokes of surface texture near each edge
-    tex = ""
-    for edge, sign in ((near, -1), (far, 1)):
-        for i in range(0, len(edge), 4):
-            x, y = edge[i]
-            if widths[i] > 30 and y < 470:
-                length = rnd.uniform(0.04, 0.08) * widths[i]
-                tex += f"M{n(x + rnd.uniform(4, 12))} {n(y + sign * rnd.uniform(3, 7))}l{n(length)} {n(-length * 0.34)}"
-    out.append(f'<path class="pl-line pl-hair" d="{tex}"/>')
-    return "".join(out), near, far
-
 
 # Where the car rests on the ground, as fractions of its box (between the
 # wheels, under the body). Transforms scale around this point.
@@ -401,32 +524,41 @@ def car_lane():
     """Poses along the right-hand lane, relative to where the car parks.
 
     Each entry is [dx, dy, scale, rotate] in plate units and degrees. The first
-    entry is off the bottom of the plate (where the car drives in from) and the
-    last is at the pass. Returns the entries and the index of the parked pose.
+    entry is off the plate (where the car drives in from) and the last is at the
+    pass. Returns the entries and the index of the parked pose.
     """
-    pts, widths = sample_road(ROAD)
-    lane = []
-    for i, ((px, py), w) in enumerate(zip(pts, widths, strict=True)):
-        a = pts[max(0, i - 1)]
-        b = pts[min(len(pts) - 1, i + 1)]
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        length = math.hypot(dx, dy) or 1
-        nx, ny = -dy / length, dx / length
-        lane.append((px + nx * w * 0.24, py + ny * w * 0.24, w, math.atan2(dy, dx)))
     x, y, w = CAR_BOX
-    h = w * CAR_ASPECT
-    ax, ay = x + w * CAR_ANCHOR[0], y + h * CAR_ANCHOR[1]
-    rest = min(
-        range(len(lane)), key=lambda i: math.hypot(lane[i][0] - ax, lane[i][1] - ay)
-    )
-    rx, ry, rw, ra = lane[rest]
-    keep = sorted({*range(0, len(lane), 2), rest, len(lane) - 1})
+    ax, ay = x + w * CAR_ANCHOR[0], y + w * CAR_ASPECT * CAR_ANCHOR[1]
+    rest_z = FOCAL * EYE / (ay - HORIZON)
+    rest_x = (ax - CAM_X) * rest_z / FOCAL
+    # The anchor sits a little to the right of the car's own centre line.
+    hx, hz = math.sin(CAR_HEADING), math.cos(CAR_HEADING)
+    offset = LANE + (rest_x - CAR_CENTRE[0]) * hz - (rest_z - CAR_CENTRE[1]) * hx
+    lane = [q for q in beside(road_course(), offset) if q[1] > rest_z * 0.36]
+    rest = min(range(len(lane)), key=lambda i: math.dist(lane[i], (rest_x, rest_z)))
+    keep = [0]
+    for i in range(1, len(lane)):
+        # A pose for every few percent of change in size is plenty.
+        if (
+            i in (rest, len(lane) - 1)
+            or abs(math.log(lane[i][1] / lane[keep[-1]][1])) > 0.07
+        ):
+            keep.append(i)
     poses = []
     for i in keep:
-        lx, ly, lw, la = lane[i]
-        turn = max(-10.0, min(10.0, math.degrees(la - ra) * 0.3))
+        sx, sy = project(*lane[i])
+        if i == rest:
+            sx, sy = ax, ay
+        before, after = lane[max(0, i - 1)], lane[min(len(lane) - 1, i + 1)]
+        heading = math.atan2(after[0] - before[0], after[1] - before[1])
+        turn = max(-6.0, min(6.0, math.degrees(heading - CAR_HEADING) * 0.12))
         poses.append(
-            [round(lx - rx, 1), round(ly - ry, 1), round(lw / rw, 3), round(turn, 1)]
+            [
+                round(sx - ax, 1),
+                round(sy - ay, 1),
+                1 if i == rest else round(rest_z / lane[i][1], 3),
+                0 if i == rest else round(turn, 1),
+            ]
         )
     return poses, keep.index(rest)
 
@@ -453,82 +585,100 @@ def car_overlay():
     )
 
 
-def meadow(rnd, near, far):
+def meadow(rnd):
+    """Grass along both verges and scattered over the open ground."""
+    course = road_course()
     tufts = ""
-    for x, y in (
-        (236, 300),
-        (262, 286),
-        (318, 296),
-        (500, 298),
-        (512, 276),
-        (470, 318),
-    ):
-        for _ in range(rnd.randint(1, 3)):
-            tufts += tuft(
-                x + rnd.uniform(-8, 8), y + rnd.uniform(-3, 3), rnd.uniform(3, 5), rnd
-            )
-    # grass along the far verge, and along the near verge where it is on the plate
-    for edge, offset, size in ((far, -5, (3, 7)), (near, 6, (6, 11))):
-        for _ in range(38):
-            x, y = edge[rnd.randrange(len(edge))]
-            if 0 < x < 470 and 250 < y < 466:
-                tufts += tuft(
-                    x + rnd.uniform(-6, 6), y + offset, rnd.uniform(*size), rnd
+
+    def grass(x, z):
+        sx, sy = project(x, z)
+        if not (-5 < sx < W and sy < H):
+            return ""
+        size = min(9.0, 1.4 + 90 / z) * rnd.uniform(0.7, 1.15)
+        return tuft(sx, sy, size, rnd)
+
+    for side in (-1, 1):
+        d = 3.0
+        while d < 260:
+            spot = along(course, d, d + 0.1)[:1]
+            if spot:
+                i = min(range(len(course)), key=lambda q: math.dist(course[q], spot[0]))
+                x, z = beside(course, side * (ROAD_HALF + rnd.uniform(0.2, 1.6)))[i]
+                tufts += grass(x, z)
+            d += rnd.uniform(0.5, 2.6) * max(1.0, d / 20)
+    for _ in range(60):
+        z = 14 * (120 / 14) ** rnd.random()
+        x, z = at_screen(rnd.uniform(0, W), z)
+        if min(math.dist((x, z), q) for q in course) > ROAD_HALF + 1.5:
+            tufts += grass(x, z)
+    # Low folds in the ground, following its slope.
+    folds = ""
+    for z in (34, 48, 70, 105, 170):
+        sx = rnd.uniform(-10, 30)
+        while sx < W:
+            run = rnd.uniform(26, 70)
+            x, _ = at_screen(sx + run / 2, z)
+            if min(math.dist((x, z), q) for q in course) > ROAD_HALF + run * z / 1500:
+                _, sy = project(x, z)
+                bow = rnd.uniform(-2.2, 2.2)
+                folds += (
+                    f"M{n(sx)} {n(sy)}q{n(run / 2)} {n(bow)} {n(run)} {n(bow * 0.4)}"
                 )
-    out = f'<path class="pl-line pl-hair" d="{tufts}"/>'
-    return out
+            sx += run + rnd.uniform(30, 110)
+    return f'<path class="pl-line pl-hair" d="{folds}{tufts}"/>'
+
+
+def stand(trees, rnd):
+    """Trees as (x, base, height), nearest last, each with its shadow on the ground."""
+    out = []
+    for x, base, h in sorted(trees, key=lambda t: t[1]):
+        outline, light = fir(x, base, h, rnd, lean=rnd.uniform(-0.015, 0.015))
+        shadow = (
+            f"M{n(x - h * 0.05)} {n(base)}l{n(h * 0.2)} {n(1.4)}"
+            f"M{n(x)} {n(base + 1.8)}l{n(h * 0.22)} {n(1.2)}"
+        )
+        out.append(
+            f'<path class="pl-line pl-hair" d="{shadow}"/>'
+            f'<path class="pl-tree" d="{outline}"/>'
+            f'<path class="pl-light" d="{light}"/>'
+        )
+    return "".join(out)
 
 
 def tree_clusters(rnd):
-    out = []
-    specs = []
-    # left stand, back from the road and behind the car
-    for x, h in [
-        (30, 118),
-        (54, 148),
-        (78, 104),
-        (102, 128),
-        (126, 92),
-        (148, 70),
-        (170, 58),
-        (18, 84),
-        (192, 46),
-    ]:
-        specs.append(
-            (
-                x + rnd.uniform(-4, 4),
-                330 + rnd.uniform(-6, 2),
-                h * rnd.uniform(0.92, 1.05),
-            )
-        )
-    # right stand by the bend
-    for x, h in [
-        (534, 112),
-        (560, 86),
-        (584, 128),
-        (612, 98),
-        (640, 76),
-        (666, 104),
-        (694, 70),
-        (720, 88),
-        (742, 62),
-    ]:
-        specs.append(
-            (
-                x + rnd.uniform(-4, 4),
-                330 + rnd.uniform(-5, 3),
-                h * rnd.uniform(0.9, 1.05),
-            )
-        )
-    specs.sort(key=lambda s: s[1] - s[2] * 0.01)
-    trees, lights = "", ""
-    for x, b, h in specs:
-        p, light = fir(x, b, h, rnd, spread=0.27, lean=rnd.uniform(-0.02, 0.02))
-        trees += p
-        lights += light
-    out.append(f'<path class="pl-tree" d="{trees}"/>')
-    out.append(f'<path class="pl-light" d="{lights}"/>')
-    return "".join(out)
+    # (position, base, height): a stand behind the car, one behind the sign, and
+    # smaller groups nearer the pass so the ground recedes in steps.
+    specs = [
+        (24, 291, 78),
+        (41, 286, 112),
+        (63, 290, 146),
+        (86, 285, 102),
+        (107, 288, 124),
+        (129, 284, 86),
+        (148, 282, 66),
+        (168, 280, 52),
+        (188, 277, 40),
+        (330, 262, 34),
+        (343, 264, 44),
+        (357, 262, 30),
+        (497, 262, 34),
+        (511, 266, 50),
+        (527, 270, 66),
+        (546, 298, 104),
+        (568, 292, 82),
+        (590, 300, 126),
+        (617, 296, 100),
+        (642, 292, 80),
+        (668, 300, 112),
+        (694, 295, 76),
+        (716, 298, 90),
+        (735, 293, 56),
+    ]
+    trees = [
+        (x + rnd.uniform(-3, 3), base, h * rnd.uniform(0.93, 1.06))
+        for x, base, h in specs
+    ]
+    return stand(trees, rnd)
 
 
 def sign():
@@ -536,8 +686,7 @@ def sign():
     x, y, w, h = 538, 176, 150, 58
     return (
         '<g class="pl-sign">'
-        f'<path class="pl-line pl-med" d="M{x + 26} {y + h}V{y + h + 86}M{x + w - 26} {y + h}V{y + h + 86}"/>'
-        f'<path class="pl-line pl-hair" d="M{x + 24} {y + h + 84}h5M{x + w - 28} {y + h + 84}h5"/>'
+        f'<path class="pl-paper pl-line pl-thin" d="M{x + 24} {y + h}h4v112h-4ZM{x + w - 28} {y + h}h4v104h-4Z"/>'
         f'<rect class="pl-sign-board" x="{x}" y="{y}" width="{w}" height="{h}" rx="5"/>'
         f'<rect class="pl-line pl-thin" x="{x + 4}" y="{y + 4}" width="{w - 8}" height="{h - 8}" rx="3"/>'
         f'<text class="pl-sign-name" id="hero-sign-name" x="{x + w / 2}" y="{y + 26}" text-anchor="middle">EVERY STREET</text>'
@@ -548,7 +697,7 @@ def sign():
 
 def folded_map(rnd):
     # accordion-folded road map lying in the foreground, slightly rotated
-    g = ['<g class="pl-map" transform="translate(470 352) rotate(-7)">']
+    g = ['<g class="pl-map" transform="translate(476 354) rotate(-7)">']
     panels = 4
     pw, ph = 66, 104
     xs = [i * pw for i in range(panels + 1)]
@@ -630,7 +779,7 @@ def compass():
         f'<circle class="pl-line pl-thin" cx="{cx}" cy="{cy}" r="{r}"/>'
         f'<path class="pl-line pl-hair" d="{ticks}"/>'
         f'<path class="pl-line pl-thin pl-paper" d="{rose}"/>'
-        f'<path class="pl-solid" d="{rose_dark}"/>'
+        f'<path class="pl-detail" d="{rose_dark}"/>'
         f'<path class="pl-needle" d="M{cx} {cy - 25}L{cx + 3.2} {cy}L{cx - 3.2} {cy}Z"/>'
         f'<circle class="pl-line pl-thin pl-paper" cx="{cx}" cy="{cy}" r="2.4"/>'
         f'<text class="pl-compass-n" x="{cx}" y="{cy - r + 13}" text-anchor="middle">N</text>'
@@ -638,22 +787,42 @@ def compass():
     )
 
 
+# The landscape prints as a vignette: it wears away at the edges of the plate.
+HERO_FADE = (
+    "<defs>"
+    '<radialGradient id="hero-road" gradientUnits="userSpaceOnUse" cx="330" cy="330" r="320">'
+    '<stop class="pl-tone" offset=".5"/><stop class="pl-tone-end" offset="1"/></radialGradient>'
+    '<linearGradient id="hero-fade-x"><stop offset="0" stop-color="black"/>'
+    '<stop offset=".07" stop-color="white"/><stop offset=".94" stop-color="white"/>'
+    '<stop offset="1" stop-color="black"/></linearGradient>'
+    '<linearGradient id="hero-fade-y" x2="0" y2="1">'
+    '<stop offset="0" stop-color="black" stop-opacity="0"/>'
+    '<stop offset="1" stop-color="black"/></linearGradient>'
+    f'<mask id="hero-fade" maskUnits="userSpaceOnUse" x="0" y="0" width="{W}" height="{H}">'
+    f'<rect width="{W}" height="{H}" fill="url(#hero-fade-x)"/>'
+    f'<rect y="{H - 46}" width="{W}" height="46" fill="url(#hero-fade-y)"/>'
+    "</mask></defs>"
+)
+
+
 def hero():
     rnd = random.Random(11)
-    road_svg, near, far = road(rnd)
     parts = [
         '<div class="plate-hero-art">',
         f'<svg class="plate plate-hero" viewBox="0 0 {W} {H}" role="img" aria-labelledby="hero-plate-title">',
         '<title id="hero-plate-title">Engraving of a black 2014 Nissan Murano SL heading up a '
         "mountain road, the driver waving from the window, with a road sign, a folded map, "
         "and a compass.</title>",
+        HERO_FADE,
         '<g class="plate-ink">',
+        '<g mask="url(#hero-fade)">',
         mountains(rnd),
         far_hills(rnd),
+        meadow(rnd),
+        road(rnd),
+        "</g>",
         tree_clusters(rnd),
         sign(),
-        road_svg,
-        meadow(rnd, near, far),
         folded_map(rnd),
         compass(),
         "</g></svg>",
@@ -709,7 +878,7 @@ def plate_map():
         f'<path class="pl-hatch-dense" d="{poly([at(0.5, 0.56), at(0.75, 0.56), at(0.75, 0.78), at(0.5, 0.78)])}"/>'
     )
     out.append(
-        f'<path class="pl-water-fill" d="{smooth([at(2.2, 0.62), at(2.55, 0.55), at(2.75, 0.7), at(2.5, 0.84), at(2.2, 0.62)])}"/>'
+        f'<path class="pl-water-fill" d="{smooth([at(2.28, 0.68), at(2.52, 0.58), at(2.76, 0.7), at(2.55, 0.85)], close=True)}"/>'
     )
     # river and highway
     out.append(
@@ -720,14 +889,14 @@ def plate_map():
     )
     # route
     out.append(
-        f'<path class="pl-route pl-route-solid" d="{smooth([at(0.25, 0.2), at(0.6, 0.45), at(1.1, 0.5), at(1.45, 0.62), at(1.9, 0.58), at(2.2, 0.32)])}"/>'
+        f'<path class="pl-route pl-route-solid" d="{smooth([at(0.25, 0.16), at(0.55, 0.5), at(1.05, 0.52), at(1.45, 0.6), at(1.85, 0.5), at(2.2, 0.2)])}"/>'
     )
     # creases
     out.append(
         f'<path class="pl-line pl-thin" d="M{n(P[1][0])} {n(P[1][1])}L{n(B[1][0])} {n(B[1][1])}M{n(P[2][0])} {n(P[2][1])}L{n(B[2][0])} {n(B[2][1])}"/>'
     )
     # position pin
-    px, py = at(2.2, 0.32)
+    px, py = at(2.2, 0.2)
     out.append(
         f'<path class="pl-pin" d="M{n(px)} {n(py)}c-2-6-8-10-8-16a8 8 0 0 1 16 0c0 6-6 10-8 16Z"/>'
         f'<circle class="pl-paper pl-line pl-thin" cx="{n(px)}" cy="{n(py - 16)}" r="3.2"/>'
@@ -760,9 +929,10 @@ def plate_pencil():
                 grid += seg
     out.append(f'<path class="pl-line pl-thin" d="{grid}"/>')
     out.append(f'<path class="pl-line pl-thin pl-undriven" d="{undriven}"/>')
-    # a block of hatching (a park) and a diagonal avenue
+    # a block of hatching (a park) and a creek
     out.append('<path class="pl-hatch-dense" d="M100 94h30v24h-30Z"/>')
-    out.append('<path class="pl-line pl-med" d="M14 150C60 128 104 70 216 20"/>')
+    creek = [(20, 76), (40, 66), (62, 72), (84, 50), (112, 44), (124, 26)]
+    out.append(f'<path class="pl-water" d="{smooth(creek)}"/>')
     # traced route in rust ending at the pencil tip
     route = "M20 150L58 150L58 122L96 122L96 90L134 90"
     out.append(f'<path class="pl-route pl-route-solid" d="{route}"/>')
@@ -798,7 +968,7 @@ def plate_pencil():
         f'<path class="pl-shadow" d="{poly([sh(4, 0), sh(112, -w + 1), sh(112, w - 1)])}"/>'
     )
     out.append(f'<path class="pl-wood pl-line pl-thin" d="{poly(cone)}"/>')
-    out.append(f'<path class="pl-solid" d="{poly(lead)}"/>')
+    out.append(f'<path class="pl-route-start" d="{poly(lead)}"/>')
     out.append(f'<path class="pl-pencil pl-line pl-thin" d="{poly(body)}"/>')
     facets = poly([pt(22, -1.7), pt(88, -1.7)], close=False) + poly(
         [pt(22, 1.7), pt(88, 1.7)], close=False
@@ -820,6 +990,44 @@ def plate_pencil():
     return f'<svg class="plate plate-action" viewBox="0 0 240 170" aria-hidden="true" focusable="false">{"".join(out)}</svg>'
 
 
+def plate_match():
+    """A rough GPS trace beside a road, and the same trip once matched to it."""
+    rnd = random.Random(12)
+    main = [(-8, 66), (34, 62), (78, 34), (126, 34), (170, 64), (212, 60), (250, 40)]
+    streets = [
+        [(26, -6), (40, 106)],
+        [(98, -6), (106, 106)],
+        [(152, -6), (160, 106)],
+        [(218, -6), (208, 106)],
+        [(-8, 22), (60, 14), (250, 12)],
+        [(-8, 92), (120, 88), (250, 92)],
+    ]
+    # Streets are cased like a road map: an ink line with a paper line inside.
+    lines = [(smooth(q), 6) for q in streets] + [(smooth(main), 13)]
+    out = [
+        '<defs><clipPath id="match-frame"><rect width="240" height="100"/></clipPath></defs>',
+        '<g class="plate-ink"><g clip-path="url(#match-frame)">',
+    ]
+    for d, w in lines:
+        out.append(f'<path class="pl-street-edge" stroke-width="{w + 1.8}" d="{d}"/>')
+    for d, w in lines:
+        out.append(f'<path class="pl-street" stroke-width="{w}" d="{d}"/>')
+    road_line = sample_path(main, 24)
+    trip = [q for q in road_line if 16 <= q[0] <= 226]
+    fixes, snaps, dots = [], "", ""
+    for i in range(0, len(trip), 11):
+        x, y = trip[i]
+        fx, fy = x + rnd.uniform(-4, 4), y + rnd.choice((-1, 1)) * rnd.uniform(5, 14)
+        fixes.append((fx, fy))
+        snaps += f"M{n(fx)} {n(fy)}L{n(x)} {n(y)}"
+        dots += f'<circle class="pl-route-start" cx="{n(fx)}" cy="{n(fy)}" r="2.3"/>'
+    out.append(f'<path class="pl-matched" d="{poly(trip[::4], close=False)}"/>')
+    out.append(f'<path class="pl-line pl-hair" d="{snaps}"/>')
+    out.append(f'<path class="pl-trace" d="{poly(fixes, close=False)}"/>{dots}')
+    out.append("</g></g>")
+    return f'<svg class="plate plate-action" viewBox="0 0 240 100" aria-hidden="true" focusable="false">{"".join(out)}</svg>'
+
+
 def vignette_transit():
     """A surveyor's transit on a wooden tripod, with a plumb bob and a flagged stake."""
     rnd = random.Random(3)
@@ -838,7 +1046,7 @@ def vignette_transit():
     o.append('<path class="pl-line pl-hair" d="M27 160l8 3M52 160h12M88 163l8-3"/>')
     # plumb line and bob
     o.append('<path class="pl-line pl-hair" d="M60 100V160"/>')
-    o.append('<path class="pl-solid" d="M57 160h6l-3 9Z"/>')
+    o.append('<path class="pl-detail" d="M57 160h6l-3 9Z"/>')
     # head plate and leveling base
     o.append(
         '<ellipse class="pl-paper pl-line pl-thin" cx="60" cy="94" rx="20" ry="4.5"/>'
@@ -855,7 +1063,7 @@ def vignette_transit():
     # telescope
     o.append('<path class="pl-paper pl-line pl-med" d="M30 44H90V56H30Z"/>')
     o.append('<path class="pl-paper pl-line pl-med" d="M88 41H100V59H88Z"/>')
-    o.append('<path class="pl-solid" d="M20 46H30V54H20Z"/>')
+    o.append('<path class="pl-detail" d="M20 46H30V54H20Z"/>')
     o.append('<path class="pl-line pl-hair" d="M36 44V56M84 44V56M92 41V59"/>')
     # vertical circle
     ticks = "".join(
@@ -864,7 +1072,7 @@ def vignette_transit():
     )
     o.append('<circle class="pl-paper pl-line pl-thin" cx="60" cy="50" r="12"/>')
     o.append(f'<path class="pl-line pl-hair" d="{ticks}"/>')
-    o.append('<circle class="pl-solid" cx="60" cy="50" r="2.4"/>')
+    o.append('<circle class="pl-detail" cx="60" cy="50" r="2.4"/>')
     # level vial
     o.append(
         '<path class="pl-paper pl-line pl-thin" d="M44 36H76A3 3 0 0 1 76 42H44A3 3 0 0 1 44 36Z"/>'
@@ -894,7 +1102,7 @@ def vignette_pump():
         '<path class="pl-paper pl-line pl-body" d="M22 180V44Q22 30 36 30H80Q94 30 94 44V180Z"/>'
     )
     # crown panel with a star emblem
-    o.append('<path class="pl-solid" d="M28 38H88V64H28Z"/>')
+    o.append('<path class="pl-solid pl-panel" d="M28 38H88V64H28Z"/>')
     star = []
     for k in range(10):
         r = 9 if k % 2 == 0 else 3.8
@@ -908,13 +1116,14 @@ def vignette_pump():
         for k in range(4):
             x = 44 + k * 9
             o.append(
-                f'<rect class="pl-solid" x="{x}" y="{y + 2}" width="7" height="11"/>'
+                f'<rect class="pl-solid pl-panel" x="{x}" y="{y + 2}" width="7" height="11"/>'
             )
     o.append(
         '<text class="pl-pump-label" x="34" y="84.5">$</text><text class="pl-pump-label" x="34" y="106.5">G</text>'
     )
-    for y in (87.8, 109.8):
-        for k, d in enumerate("0127"):
+    # 12.7 gallons at 32.4 cents
+    for y, reading in ((86.4, "0412"), (108.4, "0127")):
+        for k, d in enumerate(reading):
             o.append(
                 f'<text class="pl-pump-digits" x="{47.5 + k * 9}" y="{y}" text-anchor="middle">{d}</text>'
             )
@@ -923,12 +1132,15 @@ def vignette_pump():
     o.append(f'<path class="pl-line pl-thin" d="{louvers}"/>')
     o.append('<path class="pl-line pl-thin" d="M30 122H86V176H30Z"/>')
     # nozzle holster, hose, nozzle
-    o.append('<path class="pl-paper pl-line pl-thin" d="M94 74H104V96H94Z"/>')
     o.append(
-        '<path class="pl-line pl-body" d="M96 150C118 150 124 128 118 110C114 100 110 98 106 96"/>'
+        '<path class="pl-line pl-body" d="M94 158C112 158 124 146 124 124C124 108 121 98 117 90"/>'
     )
-    o.append('<path class="pl-solid" d="M100 74L108 70L112 74L106 86L100 84Z"/>')
-    o.append('<path class="pl-line pl-med" d="M108 71L116 60"/>')
+    o.append('<path class="pl-paper pl-line pl-thin" d="M94 82H104V106H94Z"/>')
+    o.append('<path class="pl-line pl-med" d="M99 80V98"/>')
+    o.append(
+        '<path class="pl-detail" d="M96 72Q96 69 99 69H109Q113 69 115 73L120 88L114 91L109 80H96Z"/>'
+    )
+    o.append('<path class="pl-line pl-thin" d="M102 80Q103 88 111 86"/>')
     # a pair of shading hatches down the right side of the cabinet
     o.append('<path class="pl-hatch" d="M88 122H94V180H88Z"/>')
     o.append("</g>")
@@ -950,22 +1162,14 @@ def vignette_pines():
         (180, 44),
         (210, 62),
     ]
-    o.append(f'<path class="pl-paper" d="{poly([*ridge, (210, 110), (0, 110)])}"/>')
-    shade = (
-        poly([(76, 22), (100, 44), (96, 70), (82, 60)])
-        + poly([(30, 46), (46, 54), (44, 72), (34, 64)])
-        + poly([(122, 36), (150, 58), (144, 76), (128, 60)])
-    )
-    o.append(f'<path class="pl-hatch" d="{shade}"/>')
-    o.append(f'<path class="pl-line pl-med" d="{poly(ridge, close=False)}"/>')
+    o.append(range_faces(ridge, 112, rnd, spacing=3.6, snow={(76, 22)}))
     o.append(
         f'<path class="pl-paper" d="{smooth([(0, 104), (60, 92), (120, 98), (210, 88)])}L210 140L0 140Z"/>'
     )
     o.append(
         f'<path class="pl-line pl-thin" d="{smooth([(0, 104), (60, 92), (120, 98), (210, 88)])}"/>'
     )
-    trees, lights = "", ""
-    for x, b, h in [
+    trees = [
         (40, 118, 70),
         (64, 124, 92),
         (88, 120, 62),
@@ -974,15 +1178,11 @@ def vignette_pines():
         (150, 116, 40),
         (170, 118, 30),
         (132, 122, 34),
-    ]:
-        p, light = fir(x, b, h, rnd, spread=0.27)
-        trees += p
-        lights += light
-    o.append(f'<path class="pl-tree" d="{trees}"/>')
-    o.append(f'<path class="pl-light" d="{lights}"/>')
+    ]
+    o.append(stand(trees, rnd))
     tufts = "".join(
-        tuft(x, 130 + rnd.uniform(-3, 3), rnd.uniform(5, 9), rnd)
-        for x in range(4, 206, 14)
+        tuft(x + rnd.uniform(-5, 5), 132 + rnd.uniform(-5, 3), rnd.uniform(4, 8), rnd)
+        for x in range(8, 206, 18)
     )
     o.append(f'<path class="pl-line pl-hair" d="{tufts}"/>')
     o.append("</g>")
@@ -1005,6 +1205,7 @@ def main() -> None:
         "_plate_hero.html": hero(),
         "_plate_map.html": plate_map(),
         "_plate_pencil.html": plate_pencil(),
+        "_plate_match.html": plate_match(),
         "_vignette_transit.html": vignette_transit(),
         "_vignette_pump.html": vignette_pump(),
         "_vignette_pines.html": vignette_pines(),

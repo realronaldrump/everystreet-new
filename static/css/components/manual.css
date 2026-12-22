@@ -55,9 +55,25 @@
   stroke-width: 0.55;
 }
 
-.pl-paper,
-.pl-road {
+.pl-paper {
   fill: var(--manual-paper);
+}
+
+/* The road is toned like shaded stock and pales toward the plate's edge. */
+.pl-road {
+  fill: url("#hero-road");
+}
+
+.pl-tone {
+  stop-color: var(--manual-paper-shade);
+}
+
+.pl-tone-end {
+  stop-color: var(--manual-paper);
+}
+
+.pl-wear {
+  opacity: 0.5;
 }
 
 .pl-hatch {
@@ -80,23 +96,42 @@
   opacity: 0.85;
 }
 
+/* Light on the boughs: paper left bare by day, thin ink by night. */
 .pl-light {
   fill: none;
-  stroke: var(--manual-paper);
+  stroke: currentcolor;
   stroke-linecap: round;
+  stroke-width: 0.6;
+  opacity: 0.6;
+}
+
+html.light-mode .pl-light {
+  stroke: var(--manual-paper);
   stroke-width: 0.8;
   opacity: 0.7;
 }
 
-.pl-dash {
-  fill: none;
-  stroke: var(--manual-mustard);
-  stroke-width: 1.6;
-  stroke-linecap: round;
+.pl-edge-line {
+  fill: currentcolor;
+  opacity: 0.7;
+}
+
+.pl-centre-line {
+  fill: var(--manual-mustard);
 }
 
 .pl-solid {
   fill: var(--manual-solid);
+}
+
+/* Small solid parts stay in ink; at night the solid is as dark as the stock. */
+.pl-detail {
+  fill: currentcolor;
+}
+
+.pl-panel {
+  stroke: currentcolor;
+  stroke-width: 0.8;
 }
 
 /* Cast shadows print in the heaviest ink: dark by day, near-black by night. */
@@ -198,6 +233,33 @@ html.light-mode .pl-shadow {
   stroke-width: 0.8;
 }
 
+/* Cased streets: an ink line under a narrower paper one. Widths are set on
+   each path. */
+.pl-street-edge,
+.pl-street {
+  fill: none;
+  stroke: currentcolor;
+}
+
+.pl-street {
+  stroke: var(--manual-paper);
+}
+
+.pl-matched {
+  fill: none;
+  stroke: var(--manual-navy);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pl-trace {
+  fill: none;
+  stroke: var(--manual-rust);
+  stroke-width: 1.1;
+  stroke-dasharray: 3 2.4;
+}
+
 .pl-undriven {
   stroke-dasharray: 2.5 2.5;
   opacity: 0.7;
@@ -211,7 +273,14 @@ html.light-mode .pl-shadow {
   fill: rgb(var(--manual-navy-rgb) / 70%);
 }
 
-.pl-star {
+/* Lettering on a solid panel: ink by night, bare paper by day. */
+.pl-star,
+.pl-pump-digits {
+  fill: currentcolor;
+}
+
+html.light-mode .pl-star,
+html.light-mode .pl-pump-digits {
   fill: var(--manual-paper);
 }
 
@@ -241,7 +310,6 @@ html.light-mode .pl-shadow {
   font-family: var(--font-family-display);
   font-size: 0.5em;
   font-weight: 800;
-  fill: var(--manual-paper);
 }
 
 /* The Murano, engraved (scripts/engrave_landing_car.py): alpha masks

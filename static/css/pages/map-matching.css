@@ -129,38 +129,8 @@
 }
 
 .mm-welcome-visual {
-  margin-bottom: var(--space-4);
-}
-
-.mm-morph-svg {
-  width: 120px;
-  height: 60px;
-  margin: 0 auto;
-}
-
-.mm-morph-path {
-  fill: none;
-  stroke: rgb(var(--cat-red-rgb) / 60%);
-  stroke-width: 3;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-dasharray: 4 2;
-  animation: mm-route-morph 4s ease-in-out infinite;
-}
-
-@keyframes mm-route-morph {
-  0%,
-  100% {
-    d: path("M10,30 L25,22 L35,38 L50,26 L65,34 L80,20 L95,35 L110,28");
-    stroke: rgb(var(--cat-red-rgb) / 60%);
-    stroke-dasharray: 4 2;
-  }
-
-  50% {
-    d: path("M10,30 Q35,22 60,30 T110,30");
-    stroke: var(--primary);
-    stroke-dasharray: none;
-  }
+  width: min(100%, 20rem);
+  margin: 0 auto var(--space-4);
 }
 
 .mm-welcome-title {
@@ -1363,13 +1333,6 @@
   .mm-advanced-panel,
   .mm-trip-panel {
     animation: none;
-  }
-
-  .mm-morph-path {
-    animation: none;
-    d: path("M10,30 Q35,22 60,30 T110,30");
-    stroke: var(--primary);
-    stroke-dasharray: none;
   }
 
   @keyframes mm-pulse-status {

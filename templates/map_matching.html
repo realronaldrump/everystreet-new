@@ -21,7 +21,7 @@ Every Street - Map Matching
     <header class="page-masthead" data-stagger>
       <div class="pm-lead">
         <p class="pm-eyebrow">System</p>
-        <h1 class="pm-title">Map Matching</h1>
+        <h1 class="pm-title">Map matching</h1>
         <p class="pm-sub">Align recorded GPS traces with the roads they followed.</p>
       </div>
     </header>
@@ -46,13 +46,11 @@ Every Street - Map Matching
                aria-labelledby="mm-select-heading">
         <div class="mm-welcome-card">
           <div class="mm-welcome-visual" aria-hidden="true">
-            <svg class="mm-morph-svg" viewBox="0 0 120 60">
-<path class="mm-morph-path" d="M10,30 L25,22 L35,38 L50,26 L65,34 L80,20 L95,35 L110,28" />
-            </svg>
+            {% include "partials/plates/_plate_match.html" %}
           </div>
           <div class="mm-welcome-content">
             <h2 class="mm-welcome-title" id="mm-select-heading">
-            Match Trips to Roads
+            Match trips to roads
             </h2>
             <p class="mm-welcome-desc">
             GPS signals can be imprecise, causing trips to appear off-road or jagged.
