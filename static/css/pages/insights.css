@@ -104,10 +104,14 @@
 }
 
 .story-empty {
-  max-width: none;
   padding: var(--space-6) var(--space-3);
   text-align: center;
   font-size: var(--font-size-lg);
+}
+
+/* Centered on the page, not within the reading measure. */
+#insights-page .story-empty {
+  max-width: none;
 }
 
 .story-empty .btn {
