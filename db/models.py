@@ -396,9 +396,8 @@ class H3StreetLabelCache(Document):
     display_name: str | None = None
     source: str = "nominatim"
     fetched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    last_used_at: datetime | None = None
 
-    @field_validator("fetched_at", "last_used_at", mode="before")
+    @field_validator("fetched_at", mode="before")
     @classmethod
     def parse_datetime_fields(cls, v: Any) -> datetime | None:
         if v is None:
@@ -412,10 +411,6 @@ class H3StreetLabelCache(Document):
                 [("h3_cell", 1)],
                 name="h3_street_label_cache_h3_cell_unique_idx",
                 unique=True,
-            ),
-            IndexModel(
-                [("last_used_at", -1)],
-                name="h3_street_label_cache_last_used_desc_idx",
             ),
         ]
 

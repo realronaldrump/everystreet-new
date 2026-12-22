@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -10,6 +11,7 @@ from beanie import PydanticObjectId
 from db_helpers import init_mock_beanie
 from pymongo.errors import DuplicateKeyError
 
+from analytics.services import mobility_insights_service as service
 from analytics.services.mobility_insights_service import MobilityInsightsService
 from db.models import H3StreetLabelCache, Trip, TripMobilityProfile
 
@@ -175,18 +177,62 @@ async def test_street_label_lookup_refreshes_geocoder_per_call_when_uncached(
     cell_a = str(h3.latlng_to_cell(37.7749, -122.4194, 11))
     cell_b = str(h3.latlng_to_cell(37.7810, -122.4110, 11))
 
-    street_a = await MobilityInsightsService._street_name_for_cell(
-        cell_a,
-        resolution=11,
+    resolve = MobilityInsightsService._resolve_street_names_for_cells
+    assert await resolve([cell_a], resolution=11) == {cell_a: "Alpha Avenue"}
+    assert await resolve([cell_b], resolution=11) == {cell_b: "Beta Avenue"}
+    assert geocoder_resolver.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_remembered_street_labels_skip_the_geocoder(
+    mobility_db,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del mobility_db
+    named, nameless, failing = (
+        str(h3.latlng_to_cell(37.77 + step / 100, -122.41, 11)) for step in range(3)
     )
-    street_b = await MobilityInsightsService._street_name_for_cell(
-        cell_b,
+    await H3StreetLabelCache(
+        h3_cell=named, resolution=11, street_name="Oak Street"
+    ).insert()
+    await H3StreetLabelCache(h3_cell=nameless, resolution=11).insert()
+    geocoder = AsyncMock()
+    geocoder.reverse.side_effect = RuntimeError("geocoder down")
+    monkeypatch.setattr(
+        "analytics.services.mobility_insights_service.get_geocoder",
+        AsyncMock(return_value=geocoder),
+    )
+
+    names = await MobilityInsightsService._resolve_street_names_for_cells(
+        [named, nameless, failing, named],
         resolution=11,
     )
 
-    assert street_a == "Alpha Avenue"
-    assert street_b == "Beta Avenue"
-    assert geocoder_resolver.await_count == 2
+    assert names == {named: "Oak Street", nameless: None, failing: None}
+    assert geocoder.reverse.await_count == 1
+    # A lookup that failed is tried again next time, not saved as "no street".
+    assert await H3StreetLabelCache.find_one({"h3_cell": failing}) is None
+
+
+def test_entity_paths_join_steps_and_cap_repeat_passes() -> None:
+    line = [[-122.4462, 37.7685], [-122.4174, 37.7685]]
+    cells = [
+        h3.latlng_to_cell(lat, lon, service.H3_RESOLUTION)
+        for lon, lat in service._sample_line_points(line, service.H3_SAMPLE_SPACING_M)
+    ]
+    crossing = next(service._segment_key(a, b)[0] for a, b in pairwise(cells) if a != b)
+
+    streets, segments = MobilityInsightsService._trace_entity_paths(
+        [{"type": "LineString", "coordinates": line}] * 40,
+        street_key_by_cell=dict.fromkeys(cells, "long street"),
+        segment_keys={crossing},
+    )
+
+    assert len(streets["long street"]) == 40
+    assert len(streets["long street"][0]) == len(cells)
+    assert streets["long street"][0][0] == line[0]
+    assert streets["long street"][0][-1] == line[-1]
+    assert len(segments[crossing]) == service.MAX_PATHS_PER_SEGMENT
 
 
 @pytest.mark.asyncio
@@ -196,8 +242,12 @@ async def test_get_mobility_insights_aggregates_segments_and_streets(
 ) -> None:
     monkeypatch.setattr(
         MobilityInsightsService,
-        "_street_name_for_cell",
+        "_look_up_street_name",
         AsyncMock(return_value="Market Street"),
+    )
+    monkeypatch.setattr(
+        "analytics.services.mobility_insights_service.get_geocoder",
+        AsyncMock(),
     )
 
     now = datetime.now(UTC)
@@ -247,15 +297,10 @@ async def test_get_mobility_insights_aggregates_segments_and_streets(
     assert insights["trip_count"] == 1
     assert insights["profiled_trip_count"] == 1
     assert insights["analysis_scope"]["geometry_source"] == "matchedGps"
-    assert insights["hex_cells"]
     assert insights["top_segments"]
     assert "label" in insights["top_segments"][0]
     assert "|" not in insights["top_segments"][0]["label"]
     assert insights["map_center"] is not None
-    assert any(
-        cell.get("street_name") == "Market Street"
-        for cell in insights.get("hex_cells", [])
-    )
     assert any(
         row.get("street_name") == "Market Street"
         for row in insights.get("top_streets", [])
@@ -263,7 +308,6 @@ async def test_get_mobility_insights_aggregates_segments_and_streets(
     assert "metric_basis" in insights
     assert insights["metric_basis"]["top_streets_primary"] == "distinct_trips"
     assert insights["metric_basis"]["top_segments_primary"] == "distinct_trips"
-    assert insights["metric_basis"]["map_cells_intensity"] == "distinct_trips"
     assert (
         insights["top_streets"][0]["times_driven"]
         == insights["top_streets"][0]["trip_count"]
@@ -775,7 +819,7 @@ async def test_city_display_name_is_not_a_street(mobility_db):
         "display_name": "Town, State",
         "address": {"city": "Town"},
     }
-    street = await MobilityInsightsService._street_name_for_cell(
+    street = await MobilityInsightsService._look_up_street_name(
         str(h3.latlng_to_cell(37.7749, -122.4194, 11)),
         resolution=11,
         geocoder=geocoder,

@@ -27,12 +27,7 @@ async def test_all_insight_views_exclude_invalid_and_inactive_trips(monkeypatch)
     ]:
         aggregate = AsyncMock(return_value=[])
         monkeypatch.setattr(f"analytics.services.{module}.aggregate_to_list", aggregate)
-        kwargs = (
-            {"include_movement": False}
-            if service == DashboardService.get_driving_insights
-            else {}
-        )
-        await service(query, *args, **kwargs)
+        await service(query, *args)
         population = aggregate.call_args_list[0].args[1][0]["$match"]
         assert population["source"] == "bouncie"
         assert population["invalid"] == {"$ne": True}

@@ -16,7 +16,6 @@ export function fetchDrilldownTrips(params, signal) {
 
 export async function loadAllData(dateRange, signal) {
   const params = rangeParams(dateRange);
-  params.set("include_movement", "false");
   params.set("include_patterns", "true");
   const insights = await apiClient.get(`/api/driving-insights?${params}`, { signal });
   if (!insights?.patterns || !Number.isInteger(insights.total_trips)) {

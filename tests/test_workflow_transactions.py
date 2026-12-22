@@ -91,7 +91,7 @@ async def test_insights_totals_and_destination_drilldowns_agree(workflow_db):
         ]
     )
     await workflow_db.trips.insert_many(rows)
-    insights = await DashboardService.get_driving_insights({}, include_movement=False)
+    insights = await DashboardService.get_driving_insights({})
     analytics = await TripAnalyticsService.get_trip_analytics({})
     trips = await DrilldownService.get_drilldown_trips({}, "trips", destination="Home")
     assert insights["total_trips"] == 5
@@ -193,7 +193,7 @@ async def test_insight_recap_handles_partial_measurements_and_local_days(workflo
         start_date="2026-09-07", end_date="2026-09-07", imei="one"
     ).to_mongo_query()
     report = await DashboardService.get_driving_insights(
-        query, include_patterns=True, day_log=True, include_movement=False
+        query, include_patterns=True, day_log=True
     )
     assert report["total_trips"] == len(report["day_log"]) == 8
     assert report["day_log"][0]["origin"] == "Start"
@@ -240,7 +240,7 @@ async def test_insight_recap_handles_partial_measurements_and_local_days(workflo
     )
     assert [trip["transactionId"] for trip in page] == ["trip-2", "trip-3"]
     empty = await DashboardService.get_driving_insights(
-        {"imei": "absent"}, include_movement=False, include_patterns=True
+        {"imei": "absent"}, include_patterns=True
     )
     assert empty["total_trips"] == 0
     assert empty["median_distance"] is None

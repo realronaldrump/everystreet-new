@@ -1,6 +1,5 @@
 """Business logic for dashboard data aggregation and insights."""
 
-import logging
 from statistics import median
 from typing import Any
 
@@ -10,7 +9,6 @@ from analytics.services.insight_query import (
     insight_query,
     measurement,
 )
-from analytics.services.mobility_insights_service import MobilityInsightsService
 from analytics.services.trip_analytics_service import TripAnalyticsService
 from core.math_utils import calculate_circular_average_hour
 from db.aggregation import aggregate_to_list
@@ -21,9 +19,6 @@ from db.aggregation_utils import (
     get_mongo_tz_expr,
 )
 from db.models import Trip
-
-logger = logging.getLogger(__name__)
-
 
 # Project away GPS and telemetry before sharing a single trip population across
 # the overview, charts, destinations and records. Only summaries leave the server.
@@ -185,7 +180,6 @@ def _format_overview(result: dict, *, include_patterns: bool) -> dict[str, Any]:
         "median_distance": median(distances) if distances else None,
         "short_trip_miles": SHORT_TRIP_MILES,
         "most_visited": {},
-        "movement": {},
     }
     destinations = [
         {
@@ -248,7 +242,6 @@ class DashboardService:
     async def get_driving_insights(
         query: dict[str, Any],
         *,
-        include_movement: bool = True,
         include_patterns: bool = False,
         day_log: bool = False,
     ) -> dict[str, Any]:
@@ -257,56 +250,9 @@ class DashboardService:
         results = await aggregate_to_list(
             Trip, _overview_pipeline(query, day_log=day_log)
         )
-        combined = _format_overview(
+        return _format_overview(
             results[0] if results else {}, include_patterns=include_patterns
         )
-
-        if include_movement:
-            try:
-                combined[
-                    "movement"
-                ] = await MobilityInsightsService.get_mobility_insights(
-                    query,
-                )
-            except Exception:
-                logger.exception("Failed to build movement insights payload")
-                combined["movement"] = {
-                    "h3_resolution": 11,
-                    "sample_spacing_m": 30.0,
-                    "trip_count": 0,
-                    "profiled_trip_count": 0,
-                    "analyzed_trip_count": 0,
-                    "analysis_scope": {
-                        "geometry_source": "matchedGps",
-                        "street_ranking": "distinct_trips",
-                        "segment_ranking": "distinct_trips",
-                    },
-                    "synced_trips_this_request": 0,
-                    "pending_trip_sync_count": 0,
-                    "metric_basis": {
-                        "top_streets_primary": "distinct_trips",
-                        "top_segments_primary": "distinct_trips",
-                        "map_cells_intensity": "distinct_trips",
-                    },
-                    "hex_cells": [],
-                    "top_segments": [],
-                    "top_streets": [],
-                    "validation": {
-                        "warnings": [],
-                        "errors": [],
-                        "consistency": {
-                            "ranked_street_count": 0,
-                            "map_renderable_street_count": 0,
-                            "dropped_street_count": 0,
-                            "ranked_segment_count": 0,
-                            "map_renderable_segment_count": 0,
-                            "dropped_segment_count": 0,
-                        },
-                    },
-                    "map_center": None,
-                }
-
-        return combined
 
     @staticmethod
     async def get_metrics(query: dict[str, Any]) -> dict[str, Any]:

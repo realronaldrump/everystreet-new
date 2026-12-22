@@ -30,11 +30,8 @@ async def get_movement_insights(request: Request):
 
 
 @cached("driving_insights", ttl_seconds=300)
-async def _driving_insights_cached(query: dict, include_movement: bool = True):
-    return await DashboardService.get_driving_insights(
-        query,
-        include_movement=include_movement,
-    )
+async def _driving_insights_cached(query: dict):
+    return await DashboardService.get_driving_insights(query)
 
 
 @cached("metrics", ttl_seconds=300)
@@ -51,20 +48,15 @@ async def get_driving_insights(request: Request):
     if include_patterns and (not start or not end or start > end):
         raise HTTPException(status_code=400, detail="Invalid date range")
     try:
-        include_movement = str(
-            request.query_params.get("include_movement", "true")
-        ).lower() not in {"0", "false", "no", "off"}
         if include_patterns:
             # The interactive recap and its trip lists must both reflect current
             # history, even immediately after an edit, import or manual refresh.
             return await DashboardService.get_driving_insights(
                 spec.to_mongo_query(),
-                include_movement=include_movement,
                 include_patterns=True,
                 day_log=start == end,
             )
-        query = spec.to_mongo_query()
-        return await _driving_insights_cached(query, include_movement)
+        return await _driving_insights_cached(spec.to_mongo_query())
     except HTTPException:
         raise
     except Exception as e:

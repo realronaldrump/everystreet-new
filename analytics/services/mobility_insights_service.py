@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections import defaultdict
 from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
 import h3
+import numpy as np
 from beanie import PydanticObjectId
+from pymongo.errors import DuplicateKeyError
 from shapely.geometry import LineString
-from shapely.ops import transform
 
 from core.mapping.factory import get_geocoder
 from core.spatial import (
@@ -21,7 +21,6 @@ from core.spatial import (
     extract_line_sequences,
     geodesic_distance_meters,
     get_local_transformers,
-    normalize_coordinate_list,
 )
 from core.trip_source_policy import enforce_bouncie_source
 from db.aggregation import aggregate_to_list
@@ -39,7 +38,10 @@ MAX_STREETS = 25
 MAX_HEX_STREET_LOOKUPS = 160
 MAX_SEGMENT_LABEL_LOOKUPS = 20
 MAX_PATH_TRIPS_FOR_RENDER = 1200
-MAX_PATHS_PER_ENTITY = 220
+MAX_PATHS_PER_STREET = 220
+# A segment is one short crossing between neighbouring cells, so extra passes
+# only draw the same line again.
+MAX_PATHS_PER_SEGMENT = 20
 
 from core.constants import METERS_TO_MILES  # noqa: E402
 
@@ -65,20 +67,18 @@ def _sample_line_points(
         return []
 
     to_meters, to_wgs84 = get_local_transformers(line)
-    line_m = transform(to_meters, line)
-    total_length_m = float(line_m.length or 0.0)
+    xs, ys = to_meters(*np.array(line_coords, dtype=float).T)
+    along_m = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(xs), np.diff(ys)))))
+    total_length_m = float(along_m[-1])
     if total_length_m <= 0.0:
         return line_coords
 
-    step = max(5.0, float(spacing_m))
-    sampled: list[list[float]] = []
-    distance_m = 0.0
-    while distance_m < total_length_m:
-        point_m = line_m.interpolate(distance_m)
-        point_wgs = transform(to_wgs84, point_m)
-        sampled.append([float(point_wgs.x), float(point_wgs.y)])
-        distance_m += step
-
+    distances_m = np.arange(0.0, total_length_m, max(5.0, float(spacing_m)))
+    lons, lats = to_wgs84(
+        np.interp(distances_m, along_m, xs),
+        np.interp(distances_m, along_m, ys),
+    )
+    sampled: list[list[float]] = np.column_stack((lons, lats)).tolist()
     sampled.append(line_coords[-1])
 
     deduped: list[list[float]] = []
@@ -111,24 +111,15 @@ def _normalize_street_key(value: str | None) -> str:
 def _append_path_segment(
     container: dict[str, list[list[list[float]]]],
     key: str,
-    segment: list[list[float]],
-    *,
-    max_paths_per_key: int = MAX_PATHS_PER_ENTITY,
+    start: list[float],
+    end: list[float],
+    max_paths: int,
 ) -> None:
-    if not key:
-        return
-    cleaned = normalize_coordinate_list(segment)
-    if len(cleaned) < 2:
-        return
     paths = container.setdefault(key, [])
-    if paths and paths[-1] and paths[-1][-1] == cleaned[0]:
-        merged = normalize_coordinate_list([*paths[-1], *cleaned[1:]])
-        if len(merged) >= 2:
-            paths[-1] = merged
-        return
-    if len(paths) >= max_paths_per_key:
-        return
-    paths.append(cleaned)
+    if paths and paths[-1][-1] == start:
+        paths[-1].append(end)
+    elif len(paths) < max_paths:
+        paths.append([start, end])
 
 
 def _entity_has_paths(item: dict[str, Any]) -> bool:
@@ -562,222 +553,41 @@ class MobilityInsightsService:
         return synced, pending_after
 
     @classmethod
-    async def _street_name_for_cell(
+    async def _look_up_street_name(
         cls,
         cell_id: str,
         *,
         resolution: int,
-        geocoder: Any | None = None,
-        resolve_geocoder: bool = True,
+        geocoder: Any,
     ) -> str | None:
-        cached = await H3StreetLabelCache.find_one({"h3_cell": cell_id})
-        if cached:
-            cached.last_used_at = datetime.now(UTC)
-            await cached.save()
-            return cached.street_name
-
+        """Reverse geocode one cell and remember the answer, named or not."""
+        lat, lon = h3.cell_to_latlng(cell_id)
         try:
-            lat, lon = h3.cell_to_latlng(cell_id)
-        except Exception:
-            return None
-
-        street_name: str | None = None
-        display_name: str | None = None
-        active_geocoder = geocoder
-        if active_geocoder is None and resolve_geocoder:
-            active_geocoder = await cls._resolve_street_lookup_geocoder()
-
-        try:
-            response = (
-                await active_geocoder.reverse(lat, lon)
-                if active_geocoder is not None
-                else None
-            )
-            if isinstance(response, dict):
-                address = response.get("address") or {}
-                if isinstance(address, dict):
-                    street_name = (
-                        address.get("road")
-                        or address.get("pedestrian")
-                        or address.get("residential")
-                        or address.get("footway")
-                        or address.get("path")
-                        or address.get("cycleway")
-                    )
-                display_name = response.get("display_name")
+            response = await geocoder.reverse(lat, lon) or {}
         except Exception:
             logger.debug("Street reverse geocode failed for H3 cell %s", cell_id)
+            return None
 
-        street_name = _normalize_street_name(street_name)
-        display_name = _normalize_street_name(display_name)
         # A generic display name can be a city, POI or house number. Only
         # explicit street fields are evidence for assigning a road name.
-
-        cache_doc = H3StreetLabelCache(
-            h3_cell=cell_id,
-            resolution=resolution,
-            street_name=street_name,
-            normalized_street_name=(
-                street_name.casefold() if isinstance(street_name, str) else None
-            ),
-            display_name=display_name,
-            fetched_at=datetime.now(UTC),
-            last_used_at=datetime.now(UTC),
+        address = response.get("address") or {}
+        street_name = _normalize_street_name(
+            address.get("road")
+            or address.get("pedestrian")
+            or address.get("residential")
+            or address.get("footway")
+            or address.get("path")
+            or address.get("cycleway")
         )
-        with suppress(Exception):
-            await cache_doc.insert()
+        with suppress(DuplicateKeyError):
+            await H3StreetLabelCache(
+                h3_cell=cell_id,
+                resolution=resolution,
+                street_name=street_name,
+                normalized_street_name=street_name.casefold() if street_name else None,
+                display_name=_normalize_street_name(response.get("display_name")),
+            ).insert()
         return street_name
-
-    @classmethod
-    async def _build_top_streets(
-        cls,
-        query: dict[str, Any],
-        hex_cells: list[dict[str, Any]],
-        *,
-        resolution: int,
-        street_limit: int = MAX_STREETS,
-        street_names_by_cell: dict[str, str | None] | None = None,
-        source_geometry: str | None = None,
-    ) -> list[dict[str, Any]]:
-        query = enforce_bouncie_source(query)
-        ranked_cells = hex_cells[:MAX_HEX_STREET_LOOKUPS]
-        if not ranked_cells:
-            return []
-
-        geocoder = await cls._resolve_street_lookup_geocoder()
-        semaphore = asyncio.Semaphore(8)
-
-        async def resolve_street_name(cell_id: str) -> str | None:
-            if street_names_by_cell is not None:
-                resolved = _normalize_street_name(street_names_by_cell.get(cell_id))
-                if resolved:
-                    return resolved
-            async with semaphore:
-                street = await cls._street_name_for_cell(
-                    cell_id,
-                    resolution=resolution,
-                    geocoder=geocoder,
-                    resolve_geocoder=False,
-                )
-                return _normalize_street_name(street)
-
-        candidate_cells = [
-            str(cell.get("hex") or "") for cell in ranked_cells if cell.get("hex")
-        ]
-        if not candidate_cells:
-            return []
-
-        missing_labels = [
-            cell_id
-            for cell_id in candidate_cells
-            if not _normalize_street_name((street_names_by_cell or {}).get(cell_id))
-        ]
-        if missing_labels:
-            resolved_pairs = await asyncio.gather(
-                *(resolve_street_name(cell_id) for cell_id in missing_labels),
-            )
-            if street_names_by_cell is None:
-                street_names_by_cell = {}
-            for idx, cell_id in enumerate(missing_labels):
-                street_names_by_cell[cell_id] = resolved_pairs[idx]
-
-        start_time = time.perf_counter()
-        trip_query = _combine_query(
-            query,
-            {"invalid": {"$ne": True}},
-            {"inactive": {"$ne": True}},
-        )
-        street_trip_pipeline = [
-            {"$match": trip_query},
-            {
-                "$lookup": {
-                    "from": "trip_mobility_profiles",
-                    "localField": "_id",
-                    "foreignField": "trip_id",
-                    "as": "mobility",
-                },
-            },
-            {"$unwind": "$mobility"},
-            *(
-                [{"$match": {"mobility.source_geometry": source_geometry}}]
-                if source_geometry
-                else []
-            ),
-            {"$unwind": "$mobility.cell_counts"},
-            {"$match": {"mobility.cell_counts.h3": {"$in": candidate_cells}}},
-            {
-                "$group": {
-                    "_id": {
-                        "trip_id": "$_id",
-                        "h3": "$mobility.cell_counts.h3",
-                    },
-                    "traversals": {"$sum": "$mobility.cell_counts.traversals"},
-                    "distance_miles": {"$sum": "$mobility.cell_counts.distance_miles"},
-                },
-            },
-        ]
-
-        dedupe_rows = await aggregate_to_list(Trip, street_trip_pipeline)
-
-        grouped: dict[str, dict[str, Any]] = {}
-        for row in dedupe_rows:
-            row_id = row.get("_id") or {}
-            trip_id = row_id.get("trip_id")
-            cell_id = str(row_id.get("h3") or "")
-            if not trip_id or not cell_id:
-                continue
-
-            street_name = _normalize_street_name(
-                (street_names_by_cell or {}).get(cell_id),
-            )
-            if not street_name:
-                continue
-
-            key = street_name.casefold()
-            bucket = grouped.get(key)
-            if bucket is None:
-                bucket = {
-                    "street_name": street_name,
-                    "trip_ids": set(),
-                    "cell_ids": set(),
-                    "traversals": 0,
-                    "distance_miles": 0.0,
-                }
-                grouped[key] = bucket
-
-            bucket["trip_ids"].add(str(trip_id))
-            bucket["cell_ids"].add(cell_id)
-            bucket["traversals"] += int(row.get("traversals") or 0)
-            bucket["distance_miles"] += float(row.get("distance_miles") or 0.0)
-
-        elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-        logger.debug(
-            "Mobility street dedupe computed in %.1fms (candidate_cells=%d rows=%d streets=%d)",
-            elapsed_ms,
-            len(candidate_cells),
-            len(dedupe_rows),
-            len(grouped),
-        )
-
-        return sorted(
-            (
-                {
-                    "street_name": bucket["street_name"],
-                    "street_key": _normalize_street_key(bucket["street_name"]),
-                    "trip_count": len(bucket["trip_ids"]),
-                    "traversals": int(bucket["traversals"]),
-                    "times_driven": len(bucket["trip_ids"]),
-                    "distance_miles": round(float(bucket["distance_miles"]), 2),
-                    "cells": len(bucket["cell_ids"]),
-                }
-                for bucket in grouped.values()
-            ),
-            key=lambda row: (
-                -int(row["trip_count"]),
-                -float(row["distance_miles"]),
-                str(row["street_key"]),
-            ),
-        )[:street_limit]
 
     @classmethod
     async def _resolve_street_names_for_cells(
@@ -786,156 +596,158 @@ class MobilityInsightsService:
         *,
         resolution: int,
     ) -> dict[str, str | None]:
-        ordered_unique: list[str] = []
-        seen: set[str] = set()
-        for raw in cells:
-            cell_id = str(raw or "").strip()
-            if not cell_id or cell_id in seen:
-                continue
-            seen.add(cell_id)
-            ordered_unique.append(cell_id)
-
-        if not ordered_unique:
-            return {}
+        cells = list(dict.fromkeys(cells))
+        names: dict[str, str | None] = {
+            label["h3_cell"]: _normalize_street_name(label.get("street_name"))
+            for label in await aggregate_to_list(
+                H3StreetLabelCache,
+                [
+                    {"$match": {"h3_cell": {"$in": cells}}},
+                    {"$project": {"_id": 0, "h3_cell": 1, "street_name": 1}},
+                ],
+            )
+        }
+        unknown = [cell_id for cell_id in cells if cell_id not in names]
+        if not unknown:
+            return names
 
         geocoder = await cls._resolve_street_lookup_geocoder()
+        if geocoder is None:
+            return names
         semaphore = asyncio.Semaphore(8)
 
-        async def resolve(cell_id: str) -> tuple[str, str | None]:
+        async def look_up(cell_id: str) -> str | None:
             async with semaphore:
-                street = await cls._street_name_for_cell(
+                return await cls._look_up_street_name(
                     cell_id,
                     resolution=resolution,
                     geocoder=geocoder,
-                    resolve_geocoder=False,
                 )
-                return cell_id, _normalize_street_name(street)
 
-        resolved_pairs = await asyncio.gather(
-            *(resolve(cell_id) for cell_id in ordered_unique),
+        names.update(
+            zip(
+                unknown,
+                await asyncio.gather(*(look_up(cell_id) for cell_id in unknown)),
+                strict=True,
+            )
         )
-        return dict(resolved_pairs)
+        return names
 
     @classmethod
-    async def _build_entity_paths(
+    async def _build_top_streets(
         cls,
-        query: dict[str, Any],
+        profile_query: dict[str, Any],
+        street_names_by_cell: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        """Rank streets by distinct trips across their named cells."""
+        rows = await aggregate_to_list(
+            TripMobilityProfile,
+            [
+                {"$match": profile_query},
+                {"$unwind": "$cell_counts"},
+                {"$match": {"cell_counts.h3": {"$in": list(street_names_by_cell)}}},
+                {
+                    "$project": {
+                        "_id": 0,
+                        "trip_id": 1,
+                        "h3": "$cell_counts.h3",
+                        "traversals": "$cell_counts.traversals",
+                        "distance_miles": "$cell_counts.distance_miles",
+                    },
+                },
+            ],
+        )
+
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            cell_id = row["h3"]
+            street_name = street_names_by_cell[cell_id]
+            bucket = grouped.setdefault(
+                _normalize_street_key(street_name),
+                {
+                    "street_name": street_name,
+                    "trip_ids": set(),
+                    "cell_ids": set(),
+                    "traversals": 0,
+                    "distance_miles": 0.0,
+                },
+            )
+            bucket["trip_ids"].add(row["trip_id"])
+            bucket["cell_ids"].add(cell_id)
+            bucket["traversals"] += int(row.get("traversals") or 0)
+            bucket["distance_miles"] += float(row.get("distance_miles") or 0.0)
+
+        return sorted(
+            (
+                {
+                    "street_name": bucket["street_name"],
+                    "street_key": street_key,
+                    "trip_count": len(bucket["trip_ids"]),
+                    "traversals": bucket["traversals"],
+                    "times_driven": len(bucket["trip_ids"]),
+                    "distance_miles": round(bucket["distance_miles"], 2),
+                    "cells": len(bucket["cell_ids"]),
+                }
+                for street_key, bucket in grouped.items()
+            ),
+            key=lambda row: (
+                -row["trip_count"],
+                -row["distance_miles"],
+                row["street_key"],
+            ),
+        )[:MAX_STREETS]
+
+    @classmethod
+    def _trace_entity_paths(
+        cls,
+        geometries: list[Any],
         *,
-        street_cell_ids_by_key: dict[str, set[str]],
+        street_key_by_cell: dict[str, str],
         segment_keys: set[str],
-        resolution: int,
-        spacing_m: float,
     ) -> tuple[
         dict[str, list[list[list[float]]]],
         dict[str, list[list[list[float]]]],
-        list[str],
     ]:
-        query = enforce_bouncie_source(query)
-        warnings: list[str] = []
-        target_street_keys = {
-            key for key, cells in street_cell_ids_by_key.items() if key and cells
-        }
-        target_segment_keys = {key for key in segment_keys if key}
-        if not target_street_keys and not target_segment_keys:
-            return {}, {}, warnings
-
-        trip_query = _combine_query(
-            query,
-            {"invalid": {"$ne": True}},
-            {"inactive": {"$ne": True}},
-            {"matchedGps": {"$ne": None}},
-        )
-        candidate_count = await Trip.find(trip_query).count()
-        if candidate_count > MAX_PATH_TRIPS_FOR_RENDER:
-            warnings.append(
-                (
-                    "Movement geometry used the most recent "
-                    f"{MAX_PATH_TRIPS_FOR_RENDER:,} matched trips out of "
-                    f"{candidate_count:,} in range."
-                ),
-            )
-
-        trips = (
-            await Trip.find(trip_query)
-            .sort([("startTime", -1)])
-            .limit(MAX_PATH_TRIPS_FOR_RENDER)
-            .to_list()
-        )
-        if not trips:
-            return {}, {}, warnings
-
-        street_key_by_cell: dict[str, str] = {}
-        for street_key, cells in street_cell_ids_by_key.items():
-            for cell_id in cells:
-                if cell_id and cell_id not in street_key_by_cell:
-                    street_key_by_cell[cell_id] = street_key
-
+        """Cut matched trip lines into the pieces that run along each entity."""
         street_paths: dict[str, list[list[list[float]]]] = {}
         segment_paths: dict[str, list[list[list[float]]]] = {}
 
-        for trip in trips:
-            trip_data = trip.model_dump()
-            matched = GeometryService.parse_geojson(trip_data.get("matchedGps"))
-            if not isinstance(matched, dict):
-                continue
-            line_sequences = extract_line_sequences(matched)
-            for line_coords in line_sequences:
-                sampled_points_raw = _sample_line_points(line_coords, spacing_m)
-                if len(sampled_points_raw) < 2:
-                    continue
+        for geometry in geometries:
+            matched = GeometryService.parse_geojson(geometry)
+            for line_coords in extract_line_sequences(matched):
+                sampled = _sample_line_points(line_coords, H3_SAMPLE_SPACING_M)
+                cells = [
+                    h3.latlng_to_cell(lat, lon, H3_RESOLUTION) for lon, lat in sampled
+                ]
+                # Six decimals is about 10 cm, far finer than the map draws.
+                points = [[round(lon, 6), round(lat, 6)] for lon, lat in sampled]
 
-                sampled_points: list[list[float]] = []
-                sampled_cells: list[str] = []
-                for point in sampled_points_raw:
-                    is_valid, pair = GeometryService.validate_coordinate_pair(point)
-                    if not is_valid or pair is None:
-                        continue
-                    lon, lat = pair
-                    try:
-                        cell = h3.latlng_to_cell(lat, lon, resolution)
-                    except Exception:
-                        continue
-                    sampled_points.append(pair)
-                    sampled_cells.append(str(cell))
-
-                if len(sampled_points) < 2 or len(sampled_cells) < 2:
-                    continue
-
-                for idx in range(1, len(sampled_cells)):
-                    prev_cell = sampled_cells[idx - 1]
-                    curr_cell = sampled_cells[idx]
-                    prev_point = sampled_points[idx - 1]
-                    curr_point = sampled_points[idx]
-
-                    prev_street_key = street_key_by_cell.get(prev_cell, "")
-                    curr_street_key = street_key_by_cell.get(curr_cell, "")
-                    if prev_street_key in target_street_keys:
+                for idx in range(1, len(points)):
+                    prev_cell, curr_cell = cells[idx - 1], cells[idx]
+                    start, end = points[idx - 1], points[idx]
+                    prev_street = street_key_by_cell.get(prev_cell)
+                    curr_street = street_key_by_cell.get(curr_cell)
+                    if prev_street:
                         _append_path_segment(
-                            street_paths,
-                            prev_street_key,
-                            [prev_point, curr_point],
+                            street_paths, prev_street, start, end, MAX_PATHS_PER_STREET
                         )
-                    if (
-                        curr_street_key in target_street_keys
-                        and curr_street_key != prev_street_key
-                    ):
+                    if curr_street and curr_street != prev_street:
                         _append_path_segment(
-                            street_paths,
-                            curr_street_key,
-                            [prev_point, curr_point],
+                            street_paths, curr_street, start, end, MAX_PATHS_PER_STREET
                         )
-
                     if prev_cell == curr_cell:
                         continue
                     segment_key, _, _ = _segment_key(prev_cell, curr_cell)
-                    if segment_key in target_segment_keys:
+                    if segment_key in segment_keys:
                         _append_path_segment(
                             segment_paths,
                             segment_key,
-                            [prev_point, curr_point],
+                            start,
+                            end,
+                            MAX_PATHS_PER_SEGMENT,
                         )
 
-        return street_paths, segment_paths, warnings
+        return street_paths, segment_paths
 
     @classmethod
     def _build_map_center_from_paths(
@@ -1052,106 +864,69 @@ class MobilityInsightsService:
             {"matchedGps": {"$ne": None}},
         )
 
-        count_pipeline = [
-            {"$match": trip_query},
-            {
-                "$lookup": {
-                    "from": "trip_mobility_profiles",
-                    "localField": "_id",
-                    "foreignField": "trip_id",
-                    "as": "mobility",
-                },
-            },
-            {
-                "$addFields": {
-                    "matched_mobility": {
-                        "$filter": {
-                            "input": "$mobility",
-                            "as": "profile",
-                            "cond": {
-                                "$eq": [
-                                    "$$profile.source_geometry",
-                                    "matchedGps",
-                                ],
-                            },
-                        },
-                    },
-                },
-            },
-            {
-                "$group": {
-                    "_id": None,
-                    "trip_count": {"$sum": 1},
-                    "profiled_trip_count": {
-                        "$sum": {
-                            "$cond": [
-                                {"$gt": [{"$size": "$matched_mobility"}, 0]},
-                                1,
-                                0,
-                            ],
-                        },
-                    },
-                },
-            },
+        trip_ids = [
+            row["_id"]
+            for row in await aggregate_to_list(
+                Trip,
+                [
+                    {"$match": trip_query},
+                    {"$project": {"startTime": 1}},
+                    {"$sort": {"startTime": -1}},
+                ],
+            )
         ]
-        count_result = await aggregate_to_list(Trip, count_pipeline)
-        summary = count_result[0] if count_result else {}
-
+        profile_query = {
+            "trip_id": {"$in": trip_ids},
+            "source_geometry": "matchedGps",
+        }
         hex_pipeline = [
-            {"$match": trip_query},
-            {
-                "$lookup": {
-                    "from": "trip_mobility_profiles",
-                    "localField": "_id",
-                    "foreignField": "trip_id",
-                    "as": "mobility",
-                },
-            },
-            {"$unwind": "$mobility"},
-            {"$match": {"mobility.source_geometry": "matchedGps"}},
-            {"$unwind": "$mobility.cell_counts"},
+            {"$match": profile_query},
+            {"$unwind": "$cell_counts"},
             {
                 "$group": {
-                    "_id": "$mobility.cell_counts.h3",
+                    "_id": "$cell_counts.h3",
                     "trip_count": {"$sum": 1},
-                    "traversals": {"$sum": "$mobility.cell_counts.traversals"},
-                    "distance_miles": {"$sum": "$mobility.cell_counts.distance_miles"},
+                    "traversals": {"$sum": "$cell_counts.traversals"},
+                    "distance_miles": {"$sum": "$cell_counts.distance_miles"},
                 },
             },
             {"$sort": {"trip_count": -1, "distance_miles": -1, "_id": 1}},
             {"$limit": MAX_HEX_CELLS},
         ]
-        hex_results = await aggregate_to_list(Trip, hex_pipeline)
-
         segment_pipeline = [
-            {"$match": trip_query},
-            {
-                "$lookup": {
-                    "from": "trip_mobility_profiles",
-                    "localField": "_id",
-                    "foreignField": "trip_id",
-                    "as": "mobility",
-                },
-            },
-            {"$unwind": "$mobility"},
-            {"$match": {"mobility.source_geometry": "matchedGps"}},
-            {"$unwind": "$mobility.segment_counts"},
+            {"$match": profile_query},
+            {"$unwind": "$segment_counts"},
             {
                 "$group": {
-                    "_id": "$mobility.segment_counts.segment_key",
-                    "h3_a": {"$first": "$mobility.segment_counts.h3_a"},
-                    "h3_b": {"$first": "$mobility.segment_counts.h3_b"},
+                    "_id": "$segment_counts.segment_key",
+                    "h3_a": {"$first": "$segment_counts.h3_a"},
+                    "h3_b": {"$first": "$segment_counts.h3_b"},
                     "trip_count": {"$sum": 1},
-                    "traversals": {"$sum": "$mobility.segment_counts.traversals"},
-                    "distance_miles": {
-                        "$sum": "$mobility.segment_counts.distance_miles",
-                    },
+                    "traversals": {"$sum": "$segment_counts.traversals"},
+                    "distance_miles": {"$sum": "$segment_counts.distance_miles"},
                 },
             },
             {"$sort": {"trip_count": -1, "distance_miles": -1, "_id": 1}},
             {"$limit": MAX_SEGMENTS},
         ]
-        segment_results = await aggregate_to_list(Trip, segment_pipeline)
+        (
+            profiled_trip_count,
+            hex_results,
+            segment_results,
+            geometries,
+        ) = await asyncio.gather(
+            TripMobilityProfile.find(profile_query).count(),
+            aggregate_to_list(TripMobilityProfile, hex_pipeline),
+            aggregate_to_list(TripMobilityProfile, segment_pipeline),
+            aggregate_to_list(
+                Trip,
+                [
+                    {"$match": {"_id": {"$in": trip_ids[:MAX_PATH_TRIPS_FOR_RENDER]}}},
+                    {"$project": {"startTime": 1, "matchedGps": 1}},
+                    {"$sort": {"startTime": -1}},
+                ],
+            ),
+        )
 
         hex_cells = [
             {
@@ -1165,33 +940,17 @@ class MobilityInsightsService:
             if item.get("_id")
         ]
 
+        ranked_cells = [cell["hex"] for cell in hex_cells[:MAX_HEX_STREET_LOOKUPS]]
+        segment_end_cells = [
+            str(item[end])
+            for item in segment_results[:MAX_SEGMENT_LABEL_LOOKUPS]
+            for end in ("h3_a", "h3_b")
+            if item.get(end)
+        ]
         street_names_by_cell = await cls._resolve_street_names_for_cells(
-            [str(cell.get("hex") or "") for cell in hex_cells[:MAX_HEX_STREET_LOOKUPS]],
+            [*ranked_cells, *segment_end_cells],
             resolution=H3_RESOLUTION,
         )
-        segment_label_lookup_cells: list[str] = []
-        for item in segment_results[:MAX_SEGMENT_LABEL_LOOKUPS]:
-            h3_a = str(item.get("h3_a") or "")
-            h3_b = str(item.get("h3_b") or "")
-            if h3_a and h3_a not in street_names_by_cell:
-                segment_label_lookup_cells.append(h3_a)
-            if h3_b and h3_b not in street_names_by_cell:
-                segment_label_lookup_cells.append(h3_b)
-        if segment_label_lookup_cells:
-            street_names_by_cell.update(
-                await cls._resolve_street_names_for_cells(
-                    segment_label_lookup_cells,
-                    resolution=H3_RESOLUTION,
-                ),
-            )
-
-        for cell in hex_cells:
-            street_name = _normalize_street_name(
-                street_names_by_cell.get(str(cell.get("hex") or "")),
-            )
-            if street_name:
-                cell["street_name"] = street_name
-                cell["street_key"] = _normalize_street_key(street_name)
 
         top_segments: list[dict[str, Any]] = []
         for item in segment_results:
@@ -1221,41 +980,36 @@ class MobilityInsightsService:
             )
 
         top_streets = await cls._build_top_streets(
-            query,
-            hex_cells,
-            resolution=H3_RESOLUTION,
-            street_limit=MAX_STREETS,
-            street_names_by_cell=street_names_by_cell,
-            source_geometry="matchedGps",
+            profile_query,
+            {
+                cell_id: name
+                for cell_id in ranked_cells
+                if (name := street_names_by_cell.get(cell_id))
+            },
         )
 
-        street_cells_by_key: dict[str, set[str]] = defaultdict(set)
-        for cell in hex_cells:
-            street_key = str(cell.get("street_key") or "")
-            cell_id = str(cell.get("hex") or "")
-            if street_key and cell_id:
-                street_cells_by_key[street_key].add(cell_id)
-
-        segment_keys = {
-            str(item.get("segment_key") or "")
-            for item in top_segments
-            if item.get("segment_key")
-        }
-        (
-            street_paths_by_key,
-            segment_paths_by_key,
-            path_warnings,
-        ) = await cls._build_entity_paths(
-            query,
-            street_cell_ids_by_key=street_cells_by_key,
-            segment_keys=segment_keys,
-            resolution=H3_RESOLUTION,
-            spacing_m=H3_SAMPLE_SPACING_M,
+        top_street_keys = {street["street_key"] for street in top_streets}
+        # Off the event loop: a long range walks hundreds of thousands of points.
+        street_paths_by_key, segment_paths_by_key = await asyncio.to_thread(
+            cls._trace_entity_paths,
+            [trip.get("matchedGps") for trip in geometries],
+            street_key_by_cell={
+                cell_id: street_key
+                for cell_id, name in street_names_by_cell.items()
+                if (street_key := _normalize_street_key(name)) in top_street_keys
+            },
+            segment_keys={segment["segment_key"] for segment in top_segments},
         )
 
         ranked_street_count = len(top_streets)
         ranked_segment_count = len(top_segments)
-        validation_warnings = list(path_warnings)
+        validation_warnings: list[str] = []
+        if len(trip_ids) > MAX_PATH_TRIPS_FOR_RENDER:
+            validation_warnings.append(
+                "Movement geometry used the most recent "
+                f"{MAX_PATH_TRIPS_FOR_RENDER:,} matched trips out of "
+                f"{len(trip_ids):,} in range.",
+            )
         validation_errors: list[str] = []
 
         duplicate_street_keys = cls._collect_duplicate_values(
@@ -1306,30 +1060,24 @@ class MobilityInsightsService:
                     ),
                 )
 
-        analyzed_trip_count = int(summary.get("profiled_trip_count") or 0)
-
         return {
             "h3_resolution": H3_RESOLUTION,
             "sample_spacing_m": H3_SAMPLE_SPACING_M,
             "ranking_note": "Each trip counts once per label. Nearby map labels are approximate and identical names are grouped. Mileage covers only the sampled stretches.",
-            "trip_count": int(summary.get("trip_count") or 0),
-            "profiled_trip_count": int(summary.get("profiled_trip_count") or 0),
-            "analyzed_trip_count": analyzed_trip_count,
+            "trip_count": len(trip_ids),
+            "profiled_trip_count": profiled_trip_count,
+            "analyzed_trip_count": profiled_trip_count,
             "analysis_scope": {
                 "geometry_source": "matchedGps",
                 "street_ranking": "distinct_trips",
                 "segment_ranking": "distinct_trips",
             },
             "synced_trips_this_request": 0,
-            "pending_trip_sync_count": max(
-                0, int(summary.get("trip_count") or 0) - analyzed_trip_count
-            ),
+            "pending_trip_sync_count": max(0, len(trip_ids) - profiled_trip_count),
             "metric_basis": {
                 "top_streets_primary": "distinct_trips",
                 "top_segments_primary": "distinct_trips",
-                "map_cells_intensity": "distinct_trips",
             },
-            "hex_cells": hex_cells,
             "top_segments": renderable_top_segments,
             "top_streets": renderable_top_streets,
             "validation": {

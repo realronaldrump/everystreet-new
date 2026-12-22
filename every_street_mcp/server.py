@@ -363,10 +363,7 @@ async def analyze_driving_history(
     query, start_at, end_at = _date_query(preset, start, end, timezone)
     if vehicle_id is not None:
         query["imei"] = await vehicle_key(vehicle_id)
-    insights = await DashboardService.get_driving_insights(
-        query,
-        include_movement=False,
-    )
+    insights = await DashboardService.get_driving_insights(query)
     patterns = await TripAnalyticsService.get_trip_analytics(query)
     structured = {
         "window": {

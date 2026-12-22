@@ -24,11 +24,6 @@ test("overview requests only the selected range and never waits on movement or u
     assert.ok(!calls[0].options.cache);
     assert.ok(calls.every((call) => call.url.includes("start_date=2026-09-01")));
     assert.ok(calls.every((call) => call.options.signal === controller.signal));
-    assert.ok(
-      calls
-        .find((call) => call.url.includes("driving-insights"))
-        .url.includes("include_movement=false")
-    );
     await fetchMovement(
       { start: "2026-09-01", end: "2026-09-08", imei: "my car" },
       controller.signal,

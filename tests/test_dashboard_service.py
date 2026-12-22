@@ -55,9 +55,7 @@ async def test_get_driving_insights_uses_one_population(monkeypatch):
     monkeypatch.setattr(
         "analytics.services.dashboard_service.aggregate_to_list", aggregate
     )
-    result = await DashboardService.get_driving_insights(
-        {}, include_movement=False, include_patterns=True
-    )
+    result = await DashboardService.get_driving_insights({}, include_patterns=True)
     aggregate.assert_awaited_once()
     assert result["most_visited"]["location"] == "Office"
     assert result["most_visited"]["count"] == 2
@@ -69,40 +67,6 @@ async def test_get_driving_insights_uses_one_population(monkeypatch):
         {"date": "2026-09-07", "distance": 14, "count": 4, "distance_count": 3}
     ]
     assert result["records"]["max_day_duration"]["duration_seconds"] == 140
-
-
-@pytest.mark.asyncio
-async def test_get_driving_insights_movement_default_includes_metric_basis(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fake_aggregate_to_list = AsyncMock(
-        return_value=[{"totals": [{"total_trips": 2, "total_distance": 24.5}]}]
-    )
-
-    async def failing_mobility(_query):
-        msg = "mobility failed"
-        raise RuntimeError(msg)
-
-    monkeypatch.setattr(
-        "analytics.services.dashboard_service.aggregate_to_list",
-        fake_aggregate_to_list,
-    )
-    monkeypatch.setattr(
-        "analytics.services.dashboard_service.MobilityInsightsService.get_mobility_insights",
-        failing_mobility,
-    )
-
-    result = await DashboardService.get_driving_insights({})
-
-    movement = result["movement"]
-    assert movement["trip_count"] == 0
-    assert movement["profiled_trip_count"] == 0
-    assert movement["analyzed_trip_count"] == 0
-    assert movement["analysis_scope"]["geometry_source"] == "matchedGps"
-    assert movement["metric_basis"]["top_streets_primary"] == "distinct_trips"
-    assert movement["metric_basis"]["top_segments_primary"] == "distinct_trips"
-    assert movement["metric_basis"]["map_cells_intensity"] == "distinct_trips"
-    assert movement["validation"]["errors"] == []
 
 
 @pytest.mark.asyncio
@@ -120,7 +84,7 @@ async def test_get_driving_insights_pairs_fuel_and_distance_for_mpg(
         fake_aggregate_to_list,
     )
 
-    await DashboardService.get_driving_insights({}, include_movement=False)
+    await DashboardService.get_driving_insights({})
 
     group = pipelines[0][2]["$facet"]["totals"][0]["$group"]
     fuel_condition = group["fuel_consumed_for_mpg"]["$sum"]["$cond"][0]
