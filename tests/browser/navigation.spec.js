@@ -109,6 +109,8 @@ test("direct details, reduced motion, and failed bundle startup remain usable", 
   await expect(detail).toBeVisible();
   // With no page underneath, the detail is the page and must not block the header.
   expect(await detail.evaluate((dialog) => dialog.matches(":modal"))).toBe(false);
+  // Browsers only let modal dialogs scroll by themselves.
+  await expect(detail).toHaveCSS("overflow-y", "auto");
   await detail.locator("[data-detail-close]").click();
   await expect(page).toHaveURL(/\/trips$/);
   await page.route("**/vendor/swup.js", (route) => route.abort());
