@@ -2,7 +2,7 @@
  * Home page controller.
  *
  * Loads the page's data and hands each part to the module that draws it:
- * coverage.js (title line, hero plate, survey scales), records.js (the
+ * coverage.js (title line, hero plate, area reliefs), records.js (the
  * record cell), logbook.js (recent trips and the ledger heading),
  * weather.js (the weather note), and car.js (the Murano on the plate).
  */
@@ -25,8 +25,8 @@ import {
 import { animateValue } from "./animations.js";
 import initHeroCar from "./car.js";
 import {
+  createCoverageSurvey,
   renderAreaCount,
-  renderCoverageRegister,
   renderRecentArea,
 } from "./coverage.js";
 import { updateMastheadDate } from "./hero.js";
@@ -66,6 +66,9 @@ const ELEMENT_IDS = {
   heroMapTitle: "hero-map-title",
   coverageSection: "home-coverage",
   coverageRegister: "coverage-register",
+  coverageRelief: "coverage-relief",
+  coverageShownName: "coverage-shown-name",
+  coverageShownLinks: "coverage-shown-links",
   weatherChip: "weather-chip",
   logHeading: "log-heading",
   statMiles: "stat-miles",
@@ -107,6 +110,7 @@ export default function initLandingPage({ signal, cleanup, api } = {}) {
   let liveTimer = null;
 
   const heroCar = initHeroCar({ signal: pageSignal });
+  const survey = createCoverageSurvey(els, { signal: pageSignal, api: featureApi });
   const records = createRecordCard(
     {
       card: els.recordCard,
@@ -322,7 +326,7 @@ export default function initLandingPage({ signal, cleanup, api } = {}) {
       const data = await featureApi.get("/api/coverage/areas");
       if (data?.areas) {
         records.update({ coverage: data });
-        renderCoverageRegister(els, data.areas);
+        survey.render(data.areas);
         renderRecentArea(els, data.areas);
         renderAreaCount(els.indexAreas, data.areas);
       }

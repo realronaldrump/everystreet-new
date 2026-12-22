@@ -1,3 +1,5 @@
+import { CONFIG } from "../../core/config.js";
+import store from "../../core/store.js";
 import { fetchMovement, loadAllData } from "../../insights/api.js";
 import {
   defaultView,
@@ -27,7 +29,7 @@ import {
 } from "../../insights/movement.js";
 import { renderAllStorySections } from "../../insights/story-sections.js";
 import dateManager from "../../ui/date-manager.js";
-import { isAbortError } from "../../utils.js";
+import { isAbortError, setStorage } from "../../utils.js";
 
 export default async function initInsightsPage({ signal, cleanup } = {}) {
   const byId = (id) => document.getElementById(id);
@@ -170,8 +172,16 @@ export default async function initInsightsPage({ signal, cleanup } = {}) {
         resetMap();
         destroyCharts();
         setStatus(
-          `No saved trips ${range.imei ? "for the selected vehicle " : ""}on ${dateLabel(range.start, range.end)}. Try another date range.`
+          `No saved trips ${range.imei ? "for the vehicle chosen on Trips " : ""}on ${dateLabel(range.start, range.end)}.`
         );
+        if (range.imei) {
+          const everyVehicle = document.createElement("button");
+          everyVehicle.type = "button";
+          everyVehicle.className = "btn btn-secondary";
+          everyVehicle.dataset.everyVehicle = "";
+          everyVehicle.textContent = "Show every vehicle";
+          status.append(everyVehicle);
+        }
         return;
       }
       setStatus();
@@ -233,6 +243,9 @@ export default async function initInsightsPage({ signal, cleanup } = {}) {
       } else if (button.id === "recap-calendar") {
         event.stopPropagation();
         byId("date-picker-trigger")?.click();
+      } else if ("everyVehicle" in button.dataset) {
+        setStorage(CONFIG.STORAGE_KEYS.selectedVehicle, null);
+        store.updateFilters({ vehicle: null }, { source: "vehicle" });
       } else if (button === refresh) {
         void load({ force: true });
       } else if (button === retry) {

@@ -15,11 +15,6 @@ import {
 const { dayjs } = globalThis;
 const { flatpickr } = globalThis;
 
-const DATE_STORAGE_KEYS = {
-  startDate: "startDate",
-  endDate: "endDate",
-};
-
 const DEFAULT_DATE_PICKER_CONFIG = {
   enableTime: false,
   dateFormat: "Y-m-d",
@@ -55,19 +50,11 @@ const DateUtils = {
   },
 
   getStartDate() {
-    return (
-      store.get("filters.startDate") ||
-      getStorage(DATE_STORAGE_KEYS.startDate) ||
-      this.getCurrentDate()
-    );
+    return store.get("filters.startDate") || this.getCurrentDate();
   },
 
   getEndDate() {
-    return (
-      store.get("filters.endDate") ||
-      getStorage(DATE_STORAGE_KEYS.endDate) ||
-      this.getCurrentDate()
-    );
+    return store.get("filters.endDate") || this.getCurrentDate();
   },
 
   async getDateRangePreset(range) {

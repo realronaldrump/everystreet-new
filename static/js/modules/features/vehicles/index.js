@@ -1,6 +1,5 @@
 import apiClient from "../../core/api-client.js";
 import { createFeatureApi } from "../../core/feature-api.js";
-import store from "../../core/store.js";
 import { createViewStateController } from "../../core/view-state.js";
 import confirmationDialog from "../../ui/confirmation-dialog.js";
 import { notify } from "../../ui/notifications.js";
@@ -278,7 +277,7 @@ function getVehicleSubtitle(vehicle) {
 }
 
 /**
- * Render the sidebar vehicle list as clickable cards
+ * Render the sidebar vehicle list, one ruled row per vehicle
  */
 function renderVehicleList(vehicles) {
   if (!elements.vehicleListCards) {
@@ -318,55 +317,28 @@ function renderVehicleList(vehicles) {
     .slice()
     .sort((a, b) => getVehicleDisplayName(a).localeCompare(getVehicleDisplayName(b)))
     .forEach((vehicle) => {
-      const card = document.createElement("div");
-      card.className = "vehicle-list-card card card--object";
-      if (currentVehicle?.imei && vehicle?.imei === currentVehicle.imei) {
-        card.classList.add("is-selected");
-      }
-
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "vehicle-list-card";
+      card.setAttribute("aria-pressed", String(vehicle.imei === currentVehicle?.imei));
       card.addEventListener("click", () => {
-        if (vehicle?.imei) {
-          selectVehicle(vehicle.imei);
-          showContent();
-          renderVehicleList(allVehicles);
-        }
+        selectVehicle(vehicle.imei);
+        showContent();
+        renderVehicleList(allVehicles);
+        elements.vehicleListCards.querySelector('[aria-pressed="true"]')?.focus();
       });
 
-      // Icon
-      const icon = document.createElement("div");
-      icon.className = "vl-icon";
-      icon.innerHTML = '<i class="fas fa-car"></i>';
-
-      // Info
-      const info = document.createElement("div");
-      info.className = "vl-info";
-
-      const name = document.createElement("div");
+      const name = document.createElement("span");
       name.className = "vl-name";
       name.textContent = getVehicleDisplayName(vehicle);
-      info.appendChild(name);
+      card.appendChild(name);
 
-      const subtitle = getVehicleSubtitle(vehicle);
-      if (subtitle) {
-        const meta = document.createElement("div");
-        meta.className = "vl-meta";
-        meta.textContent = subtitle;
-        info.appendChild(meta);
-      }
-
-      // Status badge
-      const badgeWrap = document.createElement("div");
-      badgeWrap.className = "vl-badge";
-      const badge = document.createElement("span");
-      badge.className = vehicle?.is_active
-        ? "badge badge--success"
-        : "badge bg-secondary";
-      badge.textContent = vehicle?.is_active ? "Active" : "Inactive";
-      badgeWrap.appendChild(badge);
-
-      card.appendChild(icon);
-      card.appendChild(info);
-      card.appendChild(badgeWrap);
+      const meta = document.createElement("span");
+      meta.className = "vl-meta";
+      meta.textContent = [getVehicleSubtitle(vehicle), vehicle.is_active ? "" : "Inactive"]
+        .filter(Boolean)
+        .join(" · ");
+      card.appendChild(meta);
       elements.vehicleListCards.appendChild(card);
     });
 }
@@ -436,9 +408,9 @@ function selectVehicle(imei) {
 
   currentVehicle = vehicle;
 
-  // Persist selection
+  // Remember the car on this page and the fuel log only: looking at a car must
+  // not filter the trips everywhere else.
   setStorage(STORAGE_KEY, imei);
-  store.updateFilters({ vehicle: imei }, { source: "vehicle" });
 
   // Display the vehicle
   displayVehicle(vehicle);

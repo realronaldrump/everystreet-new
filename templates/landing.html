@@ -66,6 +66,26 @@
       </figure>
     </header>
 
+    <!-- 01 / Coverage -->
+    <section class="manual-section home-coverage" id="home-coverage" aria-labelledby="coverage-heading" hidden>
+      <div class="section-head">
+        <h2 class="section-eyebrow" id="coverage-heading">
+          <span class="section-no">01</span> Coverage
+        </h2>
+        <a class="section-link" href="/coverage-management">All areas <span aria-hidden="true">&rarr;</span></a>
+      </div>
+      <div class="coverage-survey">
+        <div class="coverage-shown">
+          <div class="coverage-shown-head">
+            <h3 class="coverage-shown-name" id="coverage-shown-name"></h3>
+            <nav class="coverage-shown-links" id="coverage-shown-links" aria-label="Shown area"></nav>
+          </div>
+          <div id="coverage-relief"></div>
+        </div>
+        <ol class="coverage-register" id="coverage-register" aria-label="Areas driven most recently"></ol>
+      </div>
+    </section>
+
     <!-- Totals for the selected range -->
     <section class="manual-section manual-log" aria-labelledby="log-heading">
       <div class="section-head">
@@ -107,33 +127,6 @@
           <span class="record-title" id="record-title">--</span>
           <span class="record-date" id="record-date">--</span>
           <span class="visually-hidden">Activate to show the next record.</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- 01 / Coverage -->
-    <section class="manual-section home-coverage" id="home-coverage" aria-labelledby="coverage-heading" hidden>
-      <div class="section-head">
-        <h2 class="section-eyebrow" id="coverage-heading">
-          <span class="section-no">01</span> Coverage
-        </h2>
-        <a class="section-link" href="/coverage-management">All areas <span aria-hidden="true">&rarr;</span></a>
-      </div>
-      <div class="manual-spread">
-        <figure class="survey">
-          <div class="survey-scale" aria-hidden="true">
-            <span class="survey-scale-track">
-              <span style="--at: 0">0</span>
-              <span style="--at: 25">25</span>
-              <span style="--at: 50">50</span>
-              <span style="--at: 75">75</span>
-              <span style="--at: 100">100%</span>
-            </span>
-          </div>
-          <ol class="coverage-register" id="coverage-register"></ol>
-        </figure>
-        <div class="manual-vignette manual-vignette-transit" aria-hidden="true">
-          {% include "partials/plates/_vignette_transit.html" %}
         </div>
       </div>
     </section>

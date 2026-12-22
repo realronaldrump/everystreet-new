@@ -446,8 +446,6 @@ const AppController = {
       }
     );
 
-    utils.setStorage(CONFIG.STORAGE_KEYS.startDate, today);
-    utils.setStorage(CONFIG.STORAGE_KEYS.endDate, today);
     utils.setStorage("cached_date_range", null);
 
     document.dispatchEvent(

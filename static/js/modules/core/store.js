@@ -20,6 +20,8 @@ const DEFAULT_STATE = {
     endDate: null,
     vehicle: null,
   },
+  // The day the date range was chosen; see rollRangeForward().
+  rangePickedOn: null,
   map: {
     view: null,
     style: null,
@@ -36,6 +38,26 @@ const DEFAULT_STATE = {
     lastFilterPreset: null,
   },
 };
+
+const DAY_MS = 86_400_000;
+
+/** Today's date where the viewer is, as YYYY-MM-DD. */
+const currentDate = () => new Date().toLocaleDateString("en-CA");
+
+/**
+ * A range that ended on the day it was picked means "up to now", so it moves
+ * with the calendar. Any other range is a fixed stretch of history. Ranges
+ * longer than a year keep their start: they are "everything since".
+ */
+export function rollRangeForward({ startDate, endDate }, pickedOn, today) {
+  if (!startDate || endDate !== pickedOn || endDate >= today) {
+    return { startDate, endDate };
+  }
+  const [start, end, now] = [startDate, endDate, today].map(Date.parse);
+  const moved = new Date(start + (now - end)).toISOString().slice(0, 10);
+  const isLong = end - start > 366 * DAY_MS;
+  return { startDate: isLong ? startDate : moved, endDate: today };
+}
 
 const deepClone = (obj) => JSON.parse(JSON.stringify(obj));
 
@@ -293,9 +315,30 @@ class ESStore {
 
     this._applyUIState(this.state.ui || {});
 
+    const { startDate, endDate } = this.state.filters;
+    const pickedOn = this.state.rangePickedOn;
     this.applyUrlParams(url, { emit: false });
+    // A reload carries the picked range in its own address, so matching dates
+    // there are the same choice, not a link to a fixed range.
+    const { filters } = this.state;
+    if (filters.startDate === startDate && filters.endDate === endDate) {
+      Object.assign(filters, rollRangeForward(filters, pickedOn, currentDate()));
+    }
+    this.state.rangePickedOn = currentDate();
     this._persist();
     this.initialized = true;
+
+    // An open tab can outlive the day its range was picked on.
+    document.addEventListener("visibilitychange", () => {
+      const range = rollRangeForward(
+        this.state.filters,
+        this.state.rangePickedOn,
+        currentDate()
+      );
+      if (!document.hidden && range.endDate !== this.state.filters.endDate) {
+        this.updateFilters(range, { source: "new-day" });
+      }
+    });
   }
 
   _persist() {
@@ -325,6 +368,9 @@ class ESStore {
   updateFilters(filters, options = {}) {
     const nextFilters = { ...this.state.filters, ...filters };
     this.state.filters = nextFilters;
+    if (filters.endDate) {
+      this.state.rangePickedOn = currentDate();
+    }
     if (options.persist !== false) {
       this._persist();
     }
@@ -384,6 +430,10 @@ class ESStore {
         filtersChanged = filtersChanged || path.startsWith("filters");
       }
     });
+
+    if (params.has("end") || params.has("end_date")) {
+      this.state.rangePickedOn = currentDate();
+    }
 
     const explicitMapView = getExplicitMapViewFromUrl(parsedUrl.toString());
     const hasMapParams = explicitMapView !== null;

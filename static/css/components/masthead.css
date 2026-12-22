@@ -99,7 +99,6 @@
 .figure-band .figure {
   display: flex;
   flex-direction: column;
-  justify-content: center;
   gap: var(--space-2);
   flex: 1 1 0;
   min-width: 0;
@@ -117,7 +116,13 @@
 .figure-readout {
   display: flex;
   align-items: baseline;
-  gap: var(--space-2);
+}
+
+/* A strut the height of the largest figure: every readout in a band stands on
+   the same baseline, whatever size its own figure is. */
+.figure-readout::before {
+  content: "";
+  height: var(--font-size-3xl);
 }
 
 /* Family and tabular figures come from core/typography.css. */
@@ -137,6 +142,7 @@
 /* The unit annotates the figure, so it stays in the text face — a sans
    caption against a serif numeral reads as a legend, not a continuation. */
 .figure-unit {
+  margin-left: var(--space-2);
   font-family: var(--font-family);
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);

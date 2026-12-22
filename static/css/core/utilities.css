@@ -150,6 +150,12 @@ body[data-viewer-mode="true"] .owner-only {
   box-shadow: var(--focus-ring);
 }
 
+/* A heading takes focus after navigation so it is read out; it is not a control */
+:is(h1, h2)[tabindex="-1"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 /* Remove default outline if :focus-visible is supported and not matched */
 :focus:not(:focus-visible) {
   outline: none;

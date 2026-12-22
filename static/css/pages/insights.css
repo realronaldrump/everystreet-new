@@ -109,6 +109,12 @@
   font-size: var(--font-size-lg);
 }
 
+.story-empty .btn {
+  display: flex;
+  width: fit-content;
+  margin: var(--space-4) auto 0;
+}
+
 .recap-intro {
   display: grid;
   grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);

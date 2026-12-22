@@ -103,7 +103,7 @@ const BREADCRUMB_ROUTE_LABELS = new Map([
   ["/routes", "Recurring Routes"],
   ["/insights", "Insights"],
   ["/visits", "Visits"],
-  ["/gas-tracking", "Gas Tracking"],
+  ["/gas-tracking", "Fuel"],
   ["/export", "Export Data"],
   ["/map-matching", "Map Matching"],
   ["/coverage-management", "Coverage Management"],
@@ -111,7 +111,7 @@ const BREADCRUMB_ROUTE_LABELS = new Map([
   ["/live-navigation", "Live Navigation"],
   ["/regional-coverage-explorer", "Region Explorer"],
   ["/control-center", "Settings"],
-  ["/vehicles", "My Vehicle"],
+  ["/vehicles", "Vehicles"],
   ["/setup-wizard", "Setup"],
   ["/login", "Owner Login"],
 ]);

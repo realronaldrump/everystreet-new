@@ -1,0 +1,161 @@
+/* The index: search over pages, coverage areas and trips (ui/site-index.js).
+   Set like the back of a manual, with dots leading each entry to its figure. */
+.site-index {
+  width: min(40rem, calc(100vw - var(--space-6)));
+  max-width: none;
+  max-height: min(44rem, calc(100dvh - var(--space-12)));
+  margin: var(--space-10) auto auto;
+  padding: 0;
+  border: 1.5px solid var(--manual-ink);
+  background: var(--manual-paper);
+  color: var(--text-primary);
+  box-shadow: 4px 4px 0 var(--manual-rule-faint);
+}
+
+.site-index[open] {
+  display: flex;
+}
+
+.site-index::backdrop {
+  background: rgb(var(--manual-solid-rgb) / 55%);
+}
+
+.site-index-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.site-index-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
+  border-bottom: 3px double var(--manual-ink);
+}
+
+/* The whole search row carries the focus mark, not a box inside it. */
+.site-index-search:focus-within {
+  border-bottom-color: var(--manual-rust);
+}
+
+.site-index-search input,
+.site-index-search input:focus-visible {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  background: none;
+  color: var(--text-primary);
+  font: var(--font-size-xl) / 1.3 var(--font-family-text);
+}
+
+.site-index-search input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.site-index-close {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+}
+
+.site-index-close:hover {
+  background: var(--manual-paper-shade);
+  color: var(--text-primary);
+}
+
+.site-index-results {
+  overflow-y: auto;
+  padding: 0 var(--space-5) var(--space-3);
+  overscroll-behavior: contain;
+}
+
+.site-index-heading {
+  margin: 0;
+  padding: var(--space-4) 0 var(--space-1);
+  border-bottom: 1px solid var(--manual-rule);
+  color: var(--manual-rust-ink);
+  font: 700 var(--font-size-xs) / 1.4 var(--font-family-label);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.site-index-entry {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-height: 44px;
+  margin-inline: calc(-1 * var(--space-2));
+  padding: var(--space-3) var(--space-2);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.site-index-entry[aria-selected="true"] {
+  background: var(--manual-paper-shade);
+  box-shadow: inset 3px 0 0 var(--manual-rust);
+}
+
+.site-index-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.site-index-leader {
+  flex: 1;
+  min-width: var(--space-4);
+  border-bottom: 2px dotted var(--manual-rule);
+}
+
+.site-index-detail {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.site-index-detail:empty,
+.site-index-leader:has(+ .site-index-detail:empty) {
+  display: none;
+}
+
+.site-index-status {
+  margin: 0;
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--manual-rule-faint);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.site-index-status:empty {
+  display: none;
+}
+
+/* Page names are short and carry no figure, so they run in columns. */
+.site-index-results [aria-labelledby="site-index-pages"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  column-gap: var(--space-4);
+}
+
+.site-index-results [aria-labelledby="site-index-pages"] .site-index-heading {
+  grid-column: 1 / -1;
+}
+
+@media (width <= 640px) {
+  .site-index {
+    width: 100vw;
+    max-height: 100dvh;
+    margin: 0;
+    border-width: 0 0 1.5px;
+    box-shadow: none;
+  }
+}

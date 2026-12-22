@@ -56,11 +56,11 @@ function heatWidth(stops) {
 }
 
 const HEAT_LINE_WIDTH = [
-  [4, 0.5, 1.1],
-  [9, 0.8, 1.9],
-  [12, 1, 2.8],
-  [15, 1.5, 4.4],
-  [18, 2.6, 8],
+  [4, 0.6, 1.1],
+  [9, 1, 1.9],
+  [12, 1.6, 2.8],
+  [15, 2.4, 4.4],
+  [18, 4, 8],
 ];
 const HEAT_GLOW_WIDTH = [
   [4, 2, 4],
@@ -609,7 +609,7 @@ const tripMapRenderer = {
           "line-color": color,
           "line-width": heatWidth(HEAT_LINE_WIDTH),
           // Roads driven once or twice recede; the regulars print solid.
-          "line-opacity": ["interpolate", ["linear"], ["get", "h"], 0, 0.62, 0.3, 0.86, 0.6, 0.97, 1, 1],
+          "line-opacity": ["interpolate", ["linear"], ["get", "h"], 0, 0.85, 0.3, 0.92, 0.6, 0.97, 1, 1],
         },
       },
       beforeId

@@ -41,8 +41,11 @@ class NotificationHistory {
     return this._load();
   }
 
+  /** Unread problems. Confirmations were already seen as they happened. */
   unreadCount() {
-    return this._load().filter((n) => !n.read).length;
+    return this._load().filter(
+      ({ read, type }) => !read && (type === "warning" || type === "error")
+    ).length;
   }
 
   markAllRead() {

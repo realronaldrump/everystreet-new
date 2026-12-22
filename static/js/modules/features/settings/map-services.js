@@ -925,7 +925,7 @@ function renderCoverageSettings(settings) {
         Map Coverage & Explorer Cache
       </h3>
       <div class="map-services-coverage-hint mb-3">
-        <div class="map-services-coverage-hint-title">Two separate coverage systems live here:</div>
+        <div class="map-services-coverage-hint-title">These settings cover two separate things</div>
         <div class="map-services-coverage-hint-list">
           <span class="map-services-coverage-hint-item is-map">
             <i class="fas fa-map"></i>

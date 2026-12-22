@@ -93,9 +93,9 @@
 
   /* Trip heat: how many trips used a road, from once (ember) to the most
      travelled roads (white-hot). Steps are logarithmic; see trip-heat.js. */
-  --map-heat-0: #7a3024;
-  --map-heat-1: #b2412a;
-  --map-heat-2: #e06a2c;
+  --map-heat-0: #a84a33;
+  --map-heat-1: #c9552f;
+  --map-heat-2: #e67a33;
   --map-heat-3: #f5a746;
   --map-heat-4: #fff0c8;
 
@@ -108,8 +108,8 @@
   --basemap-water: #161b1e;
   --basemap-water-line: #26323a;
   --basemap-building: #2a2721;
-  --basemap-road: #39352d;
-  --basemap-road-major: #5a4c2f;
+  --basemap-road: #4d473b;
+  --basemap-road-major: #75633d;
   --basemap-casing: #11100d;
   --basemap-rail: #4a453b;
   --basemap-boundary: rgb(213 128 95 / 40%);

@@ -1,0 +1,372 @@
+/* ============================================================
+   Relief plate: a block of ground turned by hand, over a scale
+   that inks it in order. Built by modules/relief/plate.js.
+   ============================================================ */
+.relief-plate {
+  --at: 0;
+  --north: 0rad;
+
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  color: var(--manual-ink);
+}
+
+.relief-plate[hidden] {
+  display: none;
+}
+
+.relief-sheet {
+  position: relative;
+  height: clamp(20rem, 64vh, 38rem);
+}
+
+.relief-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: 0;
+  cursor: grab;
+  touch-action: pan-y;
+  transition: opacity var(--transition-normal);
+}
+
+.relief-canvas:active {
+  cursor: grabbing;
+}
+
+.relief-canvas.is-pointing {
+  cursor: pointer;
+}
+
+.relief-canvas:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+.relief-plate[data-state="loading"] .relief-canvas,
+.relief-plate[data-state="error"] .relief-canvas {
+  opacity: 0.25;
+}
+
+.relief-plate:is([data-state="loading"], [data-state="error"])
+  :is(.relief-pins, .relief-callout) {
+  visibility: hidden;
+}
+
+/* ---- What the plate is doing -------------------------------- */
+.relief-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  font-size: var(--font-size-md);
+  font-style: italic;
+  text-align: center;
+  color: var(--manual-ink-soft);
+  pointer-events: none;
+}
+
+.relief-status p {
+  margin: 0;
+}
+
+.relief-status .btn {
+  pointer-events: auto;
+}
+
+/* ---- Turning and zooming ------------------------------------ */
+.relief-controls {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  border: 1px solid var(--manual-ink);
+  background: var(--manual-paper);
+}
+
+.relief-control,
+.relief-play {
+  display: grid;
+  place-items: center;
+  width: var(--touch-target);
+  height: var(--touch-target);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--manual-ink);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.relief-control + .relief-control {
+  border-top: 1px solid var(--manual-rule-faint);
+}
+
+.relief-control:hover,
+.relief-play:hover {
+  background: rgb(var(--manual-ink-rgb) / 10%);
+}
+
+.relief-control:focus-visible,
+.relief-play:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: -2px;
+}
+
+.relief-north {
+  width: 1.5rem;
+  height: 1.5rem;
+  overflow: visible;
+  stroke: currentcolor;
+  stroke-width: 1.2;
+  stroke-linejoin: round;
+  transform: rotate(var(--north));
+}
+
+.relief-north-lit {
+  fill: var(--manual-paper);
+}
+
+.relief-north-shade {
+  fill: currentcolor;
+}
+
+/* ---- Names on the ground ------------------------------------ */
+.relief-pins {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.relief-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+}
+
+.relief-pin::before {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2rem;
+  border-left: 1px solid var(--manual-ink);
+}
+
+.relief-pin span {
+  position: absolute;
+  bottom: 2rem;
+  left: 0;
+  max-width: 12rem;
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  border: 1px solid var(--manual-ink);
+  background: var(--manual-paper);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-normal);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.relief-pin.is-moving::before {
+  bottom: -7px;
+  left: -7px;
+  width: 14px;
+  height: 14px;
+  border: 3px solid var(--manual-paper);
+  border-radius: var(--radius-full);
+  background: var(--manual-rust);
+  box-shadow: 0 0 0 1.5px var(--manual-ink);
+}
+
+.relief-callout {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: var(--z-base);
+  max-width: 16rem;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--manual-ink);
+  background: var(--manual-paper);
+  box-shadow: var(--shadow-sm);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-snug);
+  color: var(--manual-ink-soft);
+  pointer-events: none;
+}
+
+.relief-callout strong {
+  display: block;
+  color: var(--manual-ink);
+}
+
+/* ---- The scale ---------------------------------------------- */
+.relief-time {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 13rem;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.relief-time[hidden] {
+  display: none;
+}
+
+.relief-play {
+  border: 1px solid var(--manual-ink);
+  background: var(--action);
+  color: var(--text-on-action);
+}
+
+.relief-play:hover {
+  background: var(--action-hover);
+}
+
+.relief-scale {
+  position: relative;
+  height: 3.5rem;
+  border-bottom: 1.5px solid var(--manual-ink);
+}
+
+.relief-scale svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.relief-scale-area {
+  fill: rgb(var(--manual-ink-rgb) / 9%);
+}
+
+.relief-scale-area.is-inked {
+  fill: rgb(var(--manual-navy-rgb) / 42%);
+  clip-path: inset(0 calc((1 - var(--at)) * 100%) 0 0);
+}
+
+.relief-scale-line {
+  fill: none;
+  stroke: var(--manual-ink);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.relief-scale::after {
+  content: "";
+  position: absolute;
+  inset: -4px auto -4px calc(var(--at) * 100%);
+  width: 3px;
+  margin-left: -1.5px;
+  background: var(--manual-rust);
+  pointer-events: none;
+}
+
+.relief-scale:has(.relief-range:focus-visible) {
+  box-shadow: var(--focus-ring);
+}
+
+/* An unseen input laid over the drawing. Its thumb is a finger wide, and the
+   overhang keeps the middle of the thumb on the scale from end to end. */
+.relief-range {
+  position: absolute;
+  inset: 0 calc(var(--touch-target) / -2);
+  width: calc(100% + var(--touch-target));
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  outline: 0;
+  cursor: ew-resize;
+  appearance: none;
+  touch-action: pan-y;
+}
+
+.relief-range::-webkit-slider-thumb {
+  width: var(--touch-target);
+  height: 3.5rem;
+  background: transparent;
+  appearance: none;
+}
+
+.relief-range::-moz-range-thumb {
+  width: var(--touch-target);
+  height: 3.5rem;
+  border: 0;
+  background: transparent;
+}
+
+.relief-readout {
+  display: grid;
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-snug);
+  color: var(--manual-ink-soft);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.relief-readout strong {
+  font-size: var(--font-size-lg);
+  color: var(--manual-ink);
+}
+
+/* ---- Key and cartographer's note ---------------------------- */
+.relief-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-5);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-normal);
+  color: var(--manual-ink-soft);
+}
+
+.relief-key {
+  display: flex;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.relief-key:empty {
+  display: none;
+}
+
+.relief-key li::before {
+  content: "";
+  display: inline-block;
+  width: 1.25rem;
+  margin-right: var(--space-2);
+  border-top: 3px solid var(--key-ink);
+  vertical-align: middle;
+}
+
+.relief-note {
+  flex: 1 1 20rem;
+  margin: 0;
+  font-style: italic;
+  color: var(--manual-ink-faint);
+}
+
+@media (width <= 640px) {
+  .relief-sheet {
+    height: clamp(17rem, 44vh, 22rem);
+  }
+
+  .relief-time {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .relief-readout {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+}

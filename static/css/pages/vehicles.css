@@ -39,90 +39,37 @@
 .vehicle-list-cards {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  border-top: 1px solid var(--manual-rule);
 }
 
-/* Individual vehicle card in list */
 .vehicle-list-card {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
+  display: grid;
+  gap: var(--space-1);
+  min-height: 44px;
   padding: var(--space-3) var(--space-4);
-  background: var(--surface-1);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  cursor: pointer;
-  transition:
-    background var(--transition-fast),
-    border-color var(--transition-fast),
-    box-shadow var(--transition-fast),
-    transform var(--transition-fast);
+  border: 0;
+  border-bottom: 1px solid var(--manual-rule-faint);
+  background: none;
+  color: var(--text-primary);
+  text-align: left;
 }
 
 .vehicle-list-card:hover {
-  background: var(--surface-2);
-  border-color: var(--border-color);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-sm);
+  background: var(--surface-1);
 }
 
-.vehicle-list-card.is-selected {
+.vehicle-list-card[aria-pressed="true"] {
   background: var(--surface-2);
-  border-color: rgb(var(--action-rgb) / 45%);
-  box-shadow: var(--shadow-sm);
+  box-shadow: inset 4px 0 0 var(--manual-ink);
 }
 
-.vehicle-list-card .vl-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-md);
-  background: var(--surface-3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--font-size-md);
+.vl-name {
+  font: 600 var(--font-size-md) / 1.3 var(--font-family-text);
+}
+
+.vl-meta {
   color: var(--text-secondary);
-  flex-shrink: 0;
-  transition:
-    background var(--transition-fast),
-    color var(--transition-fast);
-}
-
-.vehicle-list-card.is-selected .vl-icon {
-  background: var(--action);
-  color: var(--text-on-action);
-}
-
-.vehicle-list-card .vl-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.vehicle-list-card .vl-name {
   font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  line-height: 1.3;
-}
-
-.vehicle-list-card .vl-meta {
-  font-size: var(--font-size-xs);
-  color: var(--text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.vehicle-list-card .vl-badge {
-  flex-shrink: 0;
-}
-
-.vehicle-list-card .vl-badge .badge {
-  font-size: var(--font-size-xs);
-  padding: 0.2em 0.55em;
 }
 
 /* ---- Vehicle identity widget ---- */
@@ -411,10 +358,6 @@
 /* ============================================================
    Light mode
    ============================================================ */
-html.light-mode body .vehicle-list-card.is-selected {
-  background: var(--manual-paper-shade);
-}
-
 html.light-mode body .detail-chip,
 html.light-mode body .odometer-display,
 html.light-mode body .odometer-action-row {

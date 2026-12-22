@@ -324,7 +324,7 @@ export default function initAtlasRail({ registerCleanup }) {
     const selectedText =
       select?.selectedOptions?.[0]?.value && select.selectedOptions[0].textContent;
     const areaName = (selectedText || "").trim();
-    titleEl.textContent = areaName || "Every Street";
+    titleEl.textContent = areaName || "Your drives";
   };
 
   const syncContext = () => {

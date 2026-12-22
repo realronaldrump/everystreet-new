@@ -109,9 +109,34 @@ The pen-and-ink illustrations are inline SVG partials in
 | Forms | `components/forms.css` | Paper fill, ruled border, rust focus ring |
 | Progress | `.survey-bar`, `.survey-fill` | A ruled bar filled in navy; `.is-working` while a job runs |
 | Empty state | `.empty-state` family | Dashed rule, one line icon, one sentence, at most one quiet action |
+| Relief plate | `createReliefPlate` in `modules/relief/plate.js`, `.relief-plate` | Real ground turned by hand, over a scale that inks it in order |
+| Index | `#site-index` in `base.html`, `modules/ui/site-index.js` | Search over pages, coverage areas, and trips |
 
 Page CSS may compose these and add layout, but must not recreate their
 appearance.
+
+An empty state says why the page is empty. When a filter is the reason, its
+one action clears that filter.
+
+### Relief plate
+
+The relief plate engraves Mapbox elevation data as contour lines, heavy where
+a slope matters to the light, in the manual's inks. It is WebGL, drawn with
+three.js. Home prints a coverage area on it; a trip page prints the route.
+
+- The scale under the ground is a small chart, not a bare slider: streets by
+  the date they were first driven, or elevation by mile.
+- Ink colors come from the same tokens as the flat maps, so navy still means
+  driven and rust still means undriven. The plate repaints on `themeChanged`.
+- three.js loads only when a plate is about to be seen, and a plate draws a
+  frame only when something has changed.
+- Everything a pointer can do has a key: arrows turn and tilt, `+` and `-`
+  zoom, `0` resets. Under reduced motion the plate opens at rest.
+
+### Index
+
+⌘K, Ctrl+K, or the search button in the header opens it. Entries are set like
+the back of a manual, with dots leading each name to its figure.
 
 ## Stylesheet organization
 

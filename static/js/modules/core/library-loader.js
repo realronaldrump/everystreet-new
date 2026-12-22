@@ -187,6 +187,7 @@ const loaders = {
     }
   },
   plot: () => loadModule("observablePlot"),
+  three: () => loadModule("three"),
   topojson: () => loadScript("topojson", "es-topojson", () => globalThis.topojson),
 };
 
@@ -204,8 +205,6 @@ export async function ensureLibraries(names = []) {
 }
 
 export function getLoadedLibrary(name) {
-  if (name === "plot") {
-    return loadedModules.get("observablePlot") || null;
-  }
-  return null;
+  const key = { plot: "observablePlot", three: "three" }[name];
+  return loadedModules.get(key) || null;
 }

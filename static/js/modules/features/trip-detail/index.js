@@ -8,6 +8,7 @@ import {
   formatTripTime,
   sanitizeLocation,
 } from "../../utils.js";
+import { placeName, tripTitle } from "../../utils/trip-title.js";
 
 export function tripGeometry(trip) {
   for (let value of [trip.matchedGps, trip.gps]) {
@@ -21,6 +22,21 @@ export function tripGeometry(trip) {
     }
   }
   return null;
+}
+
+/** The clock times and where the trip ended, in one line. */
+function describeHours(trip) {
+  const clock = (value) =>
+    formatTripTime(value, trip.startTimeZone, { hour: "numeric", minute: "2-digit" });
+  const [start, end] = [clock(trip.startTime), clock(trip.endTime)];
+  const hours = start && end ? `${start} to ${end}` : (start ?? end ?? "");
+  const town = sanitizeLocation(trip.destination)
+    .split(",")
+    .slice(1, 3)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(", ");
+  return [hours, town].filter(Boolean).join(" · ");
 }
 
 export default async function initTripDetail({ api, signal, cleanup } = {}) {
@@ -45,63 +61,7 @@ export default async function initTripDetail({ api, signal, cleanup } = {}) {
     map?.remove();
     map = null;
   });
-  try {
-    const { trip } = await api.get(
-      `/api/trips/${encodeURIComponent(root.dataset.tripId)}`,
-      { cache: false }
-    );
-    if (signal?.aborted) return;
-    if (!trip) throw new Error("This trip is unavailable.");
-    find("date").textContent =
-      formatTripTime(trip.startTime, trip.startTimeZone, { hour12: true }) ?? "--";
-    find("journey").textContent =
-      `${sanitizeLocation(trip.startLocation)} → ${sanitizeLocation(trip.destination)}`;
-    const seconds = Math.max(
-      0,
-      (new Date(trip.endTime) - new Date(trip.startTime)) / 1000
-    );
-    for (const [label, value] of [
-      ["Distance", formatMiles(trip.distance)],
-      ["Duration", formatDuration(seconds)],
-      ["Average speed", formatSpeed(trip.avgSpeed)],
-      ["Top speed", formatSpeed(trip.maxSpeed)],
-    ]) {
-      const item = document.createElement("div");
-      const term = document.createElement("dt");
-      const description = document.createElement("dd");
-      term.textContent = label;
-      description.textContent = value;
-      item.append(term, description);
-      find("metrics").append(item);
-    }
-    find("body").hidden = false;
-    find("status").hidden = true;
-    find("share").addEventListener(
-      "click",
-      async () => {
-        try {
-          await navigator.clipboard.writeText(
-            new URL(
-              `/trips/${encodeURIComponent(root.dataset.tripId)}`,
-              location.origin
-            ).href
-          );
-          if (!signal?.aborted) find("share").textContent = "Link copied";
-        } catch {
-          if (!signal?.aborted) {
-            find("status").hidden = false;
-            find("status").textContent = "Copy the trip URL from your address bar.";
-          }
-        }
-      },
-      { signal }
-    );
-    const geometry = tripGeometry(trip);
-    if (!geometry) {
-      find("map").hidden = true;
-      find("map-note").textContent = "No route trace was recorded for this trip.";
-      return;
-    }
+  function showMap(geometry) {
     try {
       map = createMap("trip-detail-map", { center: [-98, 39], zoom: 3 });
       observer.observe(find("map"));
@@ -173,6 +133,113 @@ export default async function initTripDetail({ api, signal, cleanup } = {}) {
       find("map-note").textContent =
         "The map could not load. Your trip information is still available.";
     }
+  }
+
+  try {
+    const { trip } = await api.get(
+      `/api/trips/${encodeURIComponent(root.dataset.tripId)}`,
+      { cache: false }
+    );
+    if (signal?.aborted) return;
+    if (!trip) throw new Error("This trip is unavailable.");
+    find("date").textContent =
+      formatTripTime(trip.startTime, trip.startTimeZone, {
+        weekday: "long",
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+      }) ?? "Trip";
+    find("title").textContent = tripTitle(trip);
+    find("hours").textContent = describeHours(trip);
+    const seconds = Math.max(
+      0,
+      (new Date(trip.endTime) - new Date(trip.startTime)) / 1000
+    );
+    for (const [label, value] of [
+      ["Distance", formatMiles(trip.distance)],
+      ["Duration", formatDuration(seconds)],
+      ["Average speed", formatSpeed(trip.avgSpeed)],
+      ["Top speed", formatSpeed(trip.maxSpeed)],
+    ]) {
+      const item = document.createElement("div");
+      const term = document.createElement("dt");
+      const description = document.createElement("dd");
+      term.textContent = label;
+      description.textContent = value;
+      item.append(term, description);
+      find("metrics").append(item);
+    }
+    find("body").hidden = false;
+    find("status").hidden = true;
+    find("share").addEventListener(
+      "click",
+      async () => {
+        try {
+          await navigator.clipboard.writeText(
+            new URL(
+              `/trips/${encodeURIComponent(root.dataset.tripId)}`,
+              location.origin
+            ).href
+          );
+          if (!signal?.aborted) find("share").textContent = "Link copied";
+        } catch {
+          if (!signal?.aborted) {
+            find("status").hidden = false;
+            find("status").textContent = "Copy the trip URL from your address bar.";
+          }
+        }
+      },
+      { signal }
+    );
+    const geometry = tripGeometry(trip);
+    if (!geometry) {
+      find("route").hidden = true;
+      find("map-note").textContent = "No route trace was recorded for this trip.";
+      return;
+    }
+    const views = [...root.querySelectorAll("[data-trip-view]")];
+    const showView = (view) => {
+      for (const button of views) {
+        button.setAttribute("aria-pressed", String(button.dataset.tripView === view));
+      }
+      find("relief").hidden = view !== "relief";
+      find("map").hidden = view !== "map";
+      if (view === "map" && !map) showMap(geometry);
+    };
+    for (const button of views) {
+      button.addEventListener("click", () => showView(button.dataset.tripView), {
+        signal,
+      });
+    }
+    if (geometry.type === "Point") {
+      root.querySelector(".segmented-control").hidden = true;
+      showView("map");
+      return;
+    }
+    const [{ createReliefPlate }, { surveyTrip }] = await Promise.all([
+      import("../../relief/plate.js"),
+      import("../../relief/subjects.js"),
+    ]);
+    if (signal?.aborted) return;
+    createReliefPlate(find("relief"), {
+      signal,
+      inks: {
+        driven: "--map-trip-path",
+        undriven: "--map-undriveable",
+        fresh: "--map-route",
+      },
+      key: [],
+    }).show("the route", (options) =>
+      surveyTrip(
+        {
+          geometry,
+          miles: Number(trip.distance),
+          from: placeName(trip.startLocation) ?? "Start",
+          to: placeName(trip.destination) ?? "Finish",
+        },
+        options
+      )
+    );
   } catch (error) {
     if (!signal?.aborted)
       find("status").textContent =

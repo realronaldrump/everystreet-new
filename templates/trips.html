@@ -340,26 +340,10 @@ Trip history
           </div>
         </div>
       </div>
-      <div class="trips-empty" id="trips-empty" style="display: none">
-        <div class="empty-illustration">
-          <span class="empty-icon"><i class="fas fa-car"></i></span>
-        </div>
-        <h3 class="empty-title">
-No trips yet
-        </h3>
-        <p class="empty-text">
-          Sync with your vehicle to import your driving history.
-        </p>
-        <div class="empty-actions">
-          <button class="btn btn-primary" id="empty-sync-btn" type="button">
-            <i class="fas fa-sync-alt"></i>
-          Sync my vehicle
-          </button>
-          <a href="/control-center" class="btn btn-secondary">
-            <i class="fas fa-cog"></i>
-          Setup
-          </a>
-        </div>
+      <div class="empty-state" id="trips-empty" style="display: none">
+        <h3 id="trips-empty-title"></h3>
+        <p id="trips-empty-text"></p>
+        <button class="btn btn-secondary" id="trips-empty-action" type="button"></button>
       </div>
       <div class="trips-pagination" id="trips-pagination">
         <div class="pagination-info">

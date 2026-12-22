@@ -55,6 +55,8 @@ STYLESHEET_BUNDLES: dict[str, tuple[str, ...]] = {
         "layout/navigation-experience.css",
         "components/loading.css",
         "components/route-tracer.css",
+        "components/relief.css",
+        "components/site-index.css",
     ),
     "map-features": (
         "features/map/base.css",

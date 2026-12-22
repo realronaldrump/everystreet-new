@@ -1,7 +1,7 @@
 /**
  * Coverage on the home page: the recent-area line under the title, the road
  * sign and cartouche on the hero plate, the area count in the index, and
- * the survey scales in section 01.
+ * section 01, where picking an area draws its relief.
  */
 
 import { formatNumber } from "../../utils.js";
@@ -9,7 +9,7 @@ import { getRemainingDriveableMiles } from "../navigation-core/coverage-areas.js
 import { describeRecentArea, formatAreaFigures } from "./hero.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const REGISTER_ROWS = 3;
+const REGISTER_ROWS = 6;
 const SIGN_TEXT_WIDTH = 134;
 const MAP_TITLE_WIDTH = 100;
 
@@ -112,24 +112,28 @@ function createPencilRing() {
   return svg;
 }
 
-function createRegisterRow(area, fills) {
+const areaName = (area) => area.display_name?.split(",")[0]?.trim() || "Unnamed area";
+
+function createRegisterRow(area, fills, onPick) {
   const pct = Math.max(0, Math.min(100, Number(area.coverage_percentage)));
   const remaining = getRemainingDriveableMiles(area);
-  const name = area.display_name?.split(",")[0]?.trim() || "Unnamed area";
+  const name = areaName(area);
   const done = pct >= 100;
 
   const item = document.createElement("li");
   item.className = `coverage-register-row${done ? " is-complete" : ""}`;
 
-  const link = document.createElement("a");
-  link.className = "coverage-register-link";
-  link.href = "/coverage-management";
-  link.setAttribute(
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "coverage-register-pick";
+  button.dataset.areaId = area.id;
+  button.setAttribute(
     "aria-label",
     `${name}: ${pct.toFixed(1)} percent driven${
       remaining !== null ? `, ${remaining.toFixed(1)} miles left` : ""
     }`
   );
+  button.addEventListener("click", () => onPick(area));
 
   const nameEl = document.createElement("span");
   nameEl.className = "coverage-register-name";
@@ -158,49 +162,116 @@ function createRegisterRow(area, fills) {
     leftEl.textContent = `${remaining.toFixed(1)} mi left`;
   }
 
-  link.append(nameEl, bar, pctEl, leftEl);
-  item.appendChild(link);
+  button.append(nameEl, pctEl, bar, leftEl);
+  item.appendChild(button);
   return item;
 }
 
-/** Survey scales for the largest areas, drawn in on the first render only. */
-export function renderCoverageRegister({ coverageSection, coverageRegister }, areas) {
-  if (!coverageSection || !coverageRegister) {
-    return;
-  }
-  const rows = (Array.isArray(areas) ? areas : [])
-    .filter((area) => Number.isFinite(Number(area?.coverage_percentage)))
-    .sort(
-      (a, b) =>
-        (Number(b?.total_length_miles) || 0) - (Number(a?.total_length_miles) || 0)
-    )
-    .slice(0, REGISTER_ROWS);
+/** Section 01: the areas driven most recently, and a relief of the one picked. */
+export function createCoverageSurvey(els, { signal, api }) {
+  const { coverageSection, coverageRegister, coverageRelief } = els;
+  const surveys = new Map();
+  let shownId = null;
+  let plate = null;
 
-  if (rows.length === 0) {
-    coverageSection.hidden = true;
-    return;
+  function markShown() {
+    for (const button of coverageRegister.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.areaId === shownId));
+    }
   }
 
-  const fills = [];
-  const items = rows.map((area) => createRegisterRow(area, fills));
+  async function pick(area) {
+    if (area.id === shownId) {
+      return;
+    }
+    shownId = area.id;
+    markShown();
+    els.coverageShownName.textContent = areaName(area);
+    const id = encodeURIComponent(area.id);
+    els.coverageShownLinks.replaceChildren(
+      ...[
+        ["Journal", `/coverage-management/${id}/journal`],
+        ["Street map", `/coverage-management?area=${id}`],
+        ["Plan a route", `/coverage-route-planner?area=${id}`],
+      ].map(([label, href]) => {
+        const link = document.createElement("a");
+        link.className = "section-link";
+        link.href = href;
+        link.textContent = label;
+        return link;
+      })
+    );
 
-  // Periodic refreshes update the figures in place; only the first render
-  // draws the scales and pencil rings in.
-  const redraw = coverageRegister.dataset.drawn === "true";
-  coverageRegister.classList.toggle("is-settled", redraw);
-  coverageRegister.replaceChildren(...items);
-  coverageSection.hidden = false;
-
-  const setWidths = () => {
-    fills.forEach(([fill, pct]) => {
-      fill.style.width = `${pct}%`;
+    const [{ createReliefPlate }, { surveyArea }] = await Promise.all([
+      import("../../relief/plate.js"),
+      import("../../relief/subjects.js"),
+    ]);
+    if (signal?.aborted || area.id !== shownId) {
+      return;
+    }
+    plate ??= createReliefPlate(coverageRelief, {
+      signal,
+      inks: {
+        driven: "--map-driven",
+        undriven: "--map-undriven",
+        fresh: "--map-route",
+      },
+      key: [
+        ["driven", "Driven"],
+        ["undriven", "Not driven yet"],
+      ],
     });
-  };
-  if (redraw) {
-    setWidths();
-    return;
+    plate.show(areaName(area), async (options) => {
+      if (!surveys.has(area.id)) {
+        const streets = await api.get(
+          `/api/coverage/areas/${id}/journal/segments`,
+          options
+        );
+        surveys.set(area.id, await surveyArea(areaName(area), streets, options));
+      }
+      return surveys.get(area.id);
+    });
   }
-  coverageRegister.dataset.drawn = "true";
-  // Let the hatching run out along each scale once the rows are painted.
-  requestAnimationFrame(() => requestAnimationFrame(setWidths));
+
+  /** Print the register. The first call also draws the most recent area. */
+  function render(areas) {
+    if (!coverageSection || !coverageRegister) {
+      return;
+    }
+    const drivenAt = (area) => Date.parse(area.last_coverage_trip_at ?? "") || 0;
+    const rows = (Array.isArray(areas) ? areas : [])
+      .filter((area) => Number.isFinite(Number(area?.coverage_percentage)))
+      .sort((a, b) => drivenAt(b) - drivenAt(a))
+      .slice(0, REGISTER_ROWS);
+    coverageSection.hidden = rows.length === 0;
+    if (rows.length === 0) {
+      return;
+    }
+
+    // Periodic refreshes update the figures in place; only the first render
+    // draws the scales and pencil rings in.
+    const redraw = shownId !== null;
+    const focused = document.activeElement?.dataset?.areaId;
+    const fills = [];
+    coverageRegister.classList.toggle("is-settled", redraw);
+    coverageRegister.replaceChildren(
+      ...rows.map((area) => createRegisterRow(area, fills, pick))
+    );
+    const setWidths = () => {
+      for (const [fill, pct] of fills) {
+        fill.style.width = `${pct}%`;
+      }
+    };
+    if (redraw) {
+      setWidths();
+      markShown();
+      coverageRegister.querySelector(`[data-area-id="${focused}"]`)?.focus();
+      return;
+    }
+    // Let the hatching run out along each scale once the rows are painted.
+    requestAnimationFrame(() => requestAnimationFrame(setWidths));
+    pick(rows[0]);
+  }
+
+  return { render };
 }

@@ -1,11 +1,11 @@
 
 import { createFeatureApi } from "../../core/feature-api.js";
-import store from "../../core/store.js";
 import { readMapColor } from "../../core/theme-tokens.js";
 import { createMap } from "../../map-core.js";
 import confirmationDialog from "../../ui/confirmation-dialog.js";
 import notificationManager from "../../ui/notifications.js";
 import { formatVehicleName, getStorage, setStorage } from "../../utils.js";
+import { destroyFuelCharts, renderFuelCharts } from "./chart.js";
 
 /**
  * Gas Tracking Module - Redesigned for better UX
@@ -22,6 +22,7 @@ let vehicleDiscoveryAttempted = false;
 let pageSignal = null;
 let featureApi = createFeatureApi();
 const DEFAULT_ODOMETER_SOURCE = "manual";
+const LISTED_FILLUPS = 10;
 const apiRaw = (url, options = {}) => featureApi.raw(url, options);
 
 // Use shared notification manager
@@ -64,8 +65,15 @@ async function initializePage(signal, cleanup) {
     syncMpgRuleControls();
     updateMpgReadiness();
 
+    document.addEventListener(
+      "themeChanged",
+      () => renderFuelCharts(recentFillups),
+      signal ? { signal } : false
+    );
+
     const teardown = () => {
       pageSignal = null;
+      destroyFuelCharts();
       if (marker) {
         try {
           marker.remove();
@@ -631,7 +639,6 @@ function setupEventListeners(signal) {
     async (event) => {
       const selected = event.target.value || null;
       setStorage("selectedVehicleImei", selected);
-      store.updateFilters({ vehicle: selected }, { source: "vehicle" });
       clearAutoManagedOdometer({ force: true });
       currentLocation = null;
       await updateLocationAndOdometer();
@@ -1050,7 +1057,7 @@ async function loadRecentFillups() {
   const historyCount = document.getElementById("history-count");
 
   try {
-    let url = "/api/gas-fillups?limit=10";
+    let url = "/api/gas-fillups?limit=100";
     if (vehicleSelect.value) {
       url += `&imei=${encodeURIComponent(vehicleSelect.value)}`;
     }
@@ -1062,10 +1069,12 @@ async function loadRecentFillups() {
 
     const fillups = await response.json();
     recentFillups = fillups; // Store globally
+    renderFuelCharts(fillups);
+    const listed = fillups.slice(0, LISTED_FILLUPS);
 
     // Update count badge
     if (historyCount) {
-      historyCount.textContent = fillups.length;
+      historyCount.textContent = listed.length;
     }
 
     if (fillups.length === 0) {
@@ -1081,7 +1090,7 @@ async function loadRecentFillups() {
       return;
     }
 
-    fillupList.innerHTML = fillups.map((fillup) => createFillupItem(fillup)).join("");
+    fillupList.innerHTML = listed.map((fillup) => createFillupItem(fillup)).join("");
   } catch {
     fillupList.innerHTML =
       '<p class="text-center text-danger p-4">Error loading fill-ups</p>';

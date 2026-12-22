@@ -19,6 +19,43 @@
   gap: clamp(1.5rem, 3vw, 2.5rem);
 }
 
+/* ===== Price and mileage over time ===== */
+.fuel-history {
+  margin-bottom: clamp(1.5rem, 3vw, 2.5rem);
+}
+
+.fuel-history h2 {
+  margin: 0;
+  font-size: var(--font-size-2xl);
+}
+
+.fuel-history > p {
+  margin: var(--space-2) 0 var(--space-5);
+  color: var(--text-secondary);
+}
+
+.fuel-history-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: var(--space-6);
+}
+
+.fuel-history figure {
+  min-width: 0;
+  margin: 0;
+}
+
+.fuel-history figcaption {
+  margin-bottom: var(--space-2);
+  color: var(--text-secondary);
+  font: 600 var(--font-size-sm) / 1.4 var(--font-family-label);
+}
+
+.fuel-chart {
+  position: relative;
+  height: 13rem;
+}
+
 /* ===== Section Cards ===== */
 .section-card {
   background: var(--surface-1);

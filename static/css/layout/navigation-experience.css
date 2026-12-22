@@ -16,6 +16,18 @@
   box-shadow: -4px 0 0 var(--manual-rule-faint);
 }
 
+/* Opened by its own address, a detail has no page underneath to show. */
+body:not([data-background-route]) .detail-drawer {
+  width: 100%;
+  border-left: 0;
+  box-shadow: none;
+}
+
+body:not([data-background-route]) .trip-detail {
+  max-width: 1050px;
+  margin: 0 auto;
+}
+
 .detail-drawer::backdrop {
   background: rgb(var(--manual-solid-rgb) / 55%);
 }
@@ -31,11 +43,6 @@
 
 .trip-detail {
   padding: clamp(20px, 4vw, 44px);
-}
-
-.trip-detail-journey {
-  font-size: var(--font-size-lg);
-  font-style: italic;
 }
 
 .trip-detail-metrics {
@@ -77,9 +84,19 @@
   font-variant-numeric: tabular-nums lining-nums;
 }
 
+.trip-detail-route {
+  position: relative;
+}
+
+.trip-detail-route .segmented-control {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: var(--z-base);
+}
+
 .trip-detail-map {
-  min-height: 340px;
-  height: 42dvh;
+  height: clamp(20rem, 64vh, 38rem);
   border-radius: 0;
   border: 1px solid var(--manual-ink);
 }
@@ -186,8 +203,17 @@ html::view-transition-group(page-heading) {
     grid-template-columns: repeat(2, 1fr);
   }
 
+  .trip-detail-metrics > div:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .trip-detail-metrics > div:nth-child(n + 3) {
+    border-top: 1px solid var(--manual-rule);
+  }
+
   .trip-detail-map {
-    min-height: 260px;
+    height: clamp(17rem, 44vh, 22rem);
   }
 }
 

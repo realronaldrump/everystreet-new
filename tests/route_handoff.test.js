@@ -53,7 +53,7 @@ test("cluster task result stays selected for preview, reload URL and export", as
     map: {
       displayRoute: (coordinates) => assert.deepEqual(coordinates, route.coordinates),
     },
-    ui: { showResults: noop, updateSavedRoutes: noop, showNotification: noop },
+    ui: { showResults: noop, updateSavedRoutes: noop, updateAreaChoices: noop, showNotification: noop },
   });
   await manager.onGenerationComplete();
   assert.equal(manager.currentRouteId, route.route_id);

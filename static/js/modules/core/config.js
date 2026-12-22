@@ -48,10 +48,8 @@ export const CONFIG = {
 
   // LocalStorage keys
   STORAGE_KEYS: {
-    startDate: "startDate",
-    endDate: "endDate",
     selectedLocation: "selectedLocation",
-    selectedVehicle: "selectedVehicleImei",
+    selectedVehicle: "tripVehicleFilter",
     tripsSort: "tripsSort",
     tripsViewMode: "tripsViewMode",
     tripsTableColumns: "tripsTableColumns",

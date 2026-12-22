@@ -308,6 +308,7 @@ export class OptimalRoutesManager {
       if (this.selectedAreaId && this.ui.areaSelect)
         this.ui.setAreaSelection(this.selectedAreaId);
       this.ui.updateSavedRoutes(areas, (areaId) => this.onAreaSelect(areaId));
+      this.ui.updateAreaChoices(areas, (areaId) => this.onAreaSelect(areaId));
       if (this.initialRouteId || this.initialTaskId) {
         const routeId = this.initialRouteId;
         const taskId = this.initialTaskId;

@@ -8,6 +8,7 @@ import "./modules/ui/notifications.js";
 import "./modules/ui/notification-bell.js";
 import "./modules/ui/confirmation-dialog.js";
 import "./modules/ui/global-job-tracker.js";
+import "./modules/ui/site-index.js";
 
 function markAppReady() {
   if (store.appReady) {

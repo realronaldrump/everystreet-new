@@ -132,6 +132,36 @@ export class OptimalRouteUI {
     });
   }
 
+  /** Unfinished areas on the empty map, the one closest to done first. */
+  updateAreaChoices(areas, onSelect) {
+    const list = document.getElementById("area-choices");
+    if (!list) {
+      return;
+    }
+    const open = areas
+      .map((area) => ({ area, miles: getRemainingDriveableMiles(area) }))
+      .filter(
+        ({ area, miles }) => miles > 0 && !this.isCoverageCalculationActive(area.status)
+      )
+      .sort((a, b) => a.miles - b.miles)
+      .slice(0, 6);
+    list.replaceChildren(
+      ...open.map(({ area, miles }) => {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        const name = document.createElement("span");
+        const left = document.createElement("span");
+        button.type = "button";
+        name.textContent = area.display_name.split(",")[0];
+        left.textContent = `${this.formatDistance(miles * MI_TO_M)} left`;
+        button.append(name, left);
+        button.addEventListener("click", () => onSelect(String(area.id)));
+        item.append(button);
+        return item;
+      })
+    );
+  }
+
   updateAreaStats(area) {
     const areaStats = document.getElementById("area-stats");
     if (!areaStats) {

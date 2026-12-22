@@ -37,7 +37,6 @@ function getButtonList(elements) {
   };
 
   addButtons(elements.syncButtons);
-  addButtons(elements.emptyButtons);
   return buttons;
 }
 
@@ -313,7 +312,6 @@ function handleStatusUpdate(status, elements, onSyncComplete, onSyncError) {
 export function initTripSync({ onSyncComplete, onSyncError, cleanup } = {}) {
   const noopTeardown = () => {};
   const elements = {
-    emptyButtons: [getElement("empty-sync-btn")].filter(Boolean),
     syncButtons: [getElement("sync-trips-btn"), getElement("sync-now-btn")].filter(
       Boolean
     ),
@@ -324,8 +322,7 @@ export function initTripSync({ onSyncComplete, onSyncError, cleanup } = {}) {
   const hasUi = Boolean(
     elements.miniIndicator ||
       elements.miniText ||
-      elements.syncButtons.length ||
-      elements.emptyButtons.length
+      elements.syncButtons.length
   );
 
   if (!hasUi) {
@@ -355,14 +352,8 @@ export function initTripSync({ onSyncComplete, onSyncError, cleanup } = {}) {
   elements.syncButtons.forEach((btn) => {
     btn.addEventListener("click", handleSyncClick);
   });
-  elements.emptyButtons.forEach((btn) => {
-    btn.addEventListener("click", handleSyncClick);
-  });
   cleanupHandlers.push(() => {
     elements.syncButtons.forEach((btn) => {
-      btn.removeEventListener("click", handleSyncClick);
-    });
-    elements.emptyButtons.forEach((btn) => {
       btn.removeEventListener("click", handleSyncClick);
     });
   });

@@ -11,6 +11,7 @@ import store, { optimisticAction } from "../../core/store.js";
 import { getPreloadTripIdFromUrl } from "../../core/url-state.js";
 import { initTripSync } from "../../trip-sync.js";
 import confirmationDialog from "../../ui/confirmation-dialog.js";
+import dateManager from "../../ui/date-manager.js";
 import loadingManager from "../../ui/loading-manager.js";
 import notificationManager from "../../ui/notifications.js";
 import {
@@ -318,9 +319,6 @@ function applySavedFilters() {
     updateFilterChips();
 
     // Add visual feedback that filters are active
-    document.querySelectorAll(".stat-pill").forEach((pill) => {
-      pill.classList.add("filtered");
-    });
     document.getElementById("trips-filters-panel")?.classList.add("has-filters");
     document.querySelector(".trips-search-section")?.classList.add("has-filters");
     document.getElementById("filters-status")?.style.setProperty("display", "flex");
@@ -407,7 +405,7 @@ function syncTripViewContainers() {
   const timelineEl = document.getElementById("trips-timeline");
   const tableEl = document.getElementById("trips-list-view");
   const emptyEl = document.getElementById("trips-empty");
-  const emptyVisible = emptyEl?.style.display === "block";
+  const emptyVisible = emptyEl?.style.display === "grid";
 
   if (timelineEl) {
     timelineEl.style.display =
@@ -796,7 +794,7 @@ async function loadTrips() {
     }
     console.error("Failed to load trips:", err);
     notificationManager.show("Failed to load trips", "danger");
-    showEmptyState();
+    showEmptyState({ failed: true });
   } finally {
     isLoading = false;
     showLoadingState(false);
@@ -811,14 +809,46 @@ function showLoadingState(show) {
   }
 }
 
-function showEmptyState() {
+/** Say why the list is empty and offer the one step that would fill it. */
+function describeEmptyState({ failed }) {
+  const { start_date: start, end_date: end } = getDateRangeFilters();
+  const day = (value) => DateUtils.formatForDisplay(value, { dateStyle: "medium" });
+  const range = start === end ? `on ${day(end)}` : `from ${day(start)} to ${day(end)}`;
+  if (failed) {
+    return ["The trips did not load", "Check your connection.", "Try again", loadTrips];
+  }
+  if (getFilterState().hasLocalFilters) {
+    return [
+      "No trips match these filters",
+      `Trips recorded ${range} may be hidden by the vehicle or distance filter.`,
+      "Clear filters",
+      () => document.getElementById("trip-filter-reset")?.click(),
+    ];
+  }
+  const isMonth = DateUtils.getCachedDateRange().days >= 30;
+  return [
+    `No trips ${range}`,
+    "Trips appear here soon after each drive ends.",
+    isMonth ? "Show all time" : "Show the last 30 days",
+    () => dateManager.setRange(isMonth ? "all-time" : "last-month", { notify: false }),
+  ];
+}
+
+function showEmptyState({ failed = false } = {}) {
+  const [title, text, label, action] = describeEmptyState({ failed });
+  document.getElementById("trips-empty-title").textContent = title;
+  document.getElementById("trips-empty-text").textContent = text;
+  const button = document.getElementById("trips-empty-action");
+  button.textContent = label;
+  button.onclick = action;
+
   const emptyEl = document.getElementById("trips-empty");
   const timelineEl = document.getElementById("trips-timeline");
   const tableEl = document.getElementById("trips-list-view");
   const paginationEl = document.getElementById("trips-pagination");
 
   if (emptyEl) {
-    emptyEl.style.display = "block";
+    emptyEl.style.display = "grid";
   }
   if (timelineEl) {
     timelineEl.style.display = "none";
@@ -1644,9 +1674,6 @@ function setupSearchAndFilters(cleanup) {
 }
 
 function clearFilterFeedback() {
-  document.querySelectorAll(".stat-pill").forEach((pill) => {
-    pill.classList.remove("filtered");
-  });
   document.getElementById("trips-filters-panel")?.classList.remove("has-filters");
   document.querySelector(".trips-search-section")?.classList.remove("has-filters");
   document.getElementById("filters-status")?.style.setProperty("display", "none");
@@ -1656,7 +1683,7 @@ function showFilterFeedback() {
   // Add pulse animation to stat pills
   document.querySelectorAll(".stat-pill").forEach((pill, index) => {
     setTimeout(() => {
-      pill.classList.add("updating", "filtered");
+      pill.classList.add("updating");
       setTimeout(() => {
         pill.classList.remove("updating");
       }, 500);

@@ -124,6 +124,14 @@ Every Street
                 </a>
               </div>
             {% endif %}
+            <button id="site-index-open"
+                    class="notif-bell-btn"
+                    type="button"
+                    aria-label="Search the index"
+                    aria-haspopup="dialog"
+                    title="Search the index (⌘K)">
+              <i class="fas fa-search" aria-hidden="true"></i>
+            </button>
             <div class="notif-bell-wrapper" id="notif-bell-wrapper">
               <button id="notif-bell-btn"
                       class="notif-bell-btn"
@@ -358,6 +366,29 @@ Every Street
         </footer>
       </main>
 
+      <dialog id="site-index" class="site-index" aria-label="Index">
+        <div class="site-index-panel">
+          <div class="site-index-search">
+            <input id="site-index-input"
+                   type="text"
+                   role="combobox"
+                   aria-label="Search pages, coverage areas and trips"
+                   aria-autocomplete="list"
+                   aria-expanded="true"
+                   aria-controls="site-index-results"
+                   placeholder="{{ 'Search pages' if auth_context.viewer_mode else 'Search pages, areas and trips' }}"
+                   autocomplete="off"
+                   spellcheck="false"
+                   autofocus />
+            <button type="button" class="site-index-close" aria-label="Close the index">
+              <i class="fas fa-times" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div id="site-index-results" class="site-index-results" role="listbox" aria-label="Index entries"></div>
+          <p id="site-index-status" class="site-index-status" role="status"></p>
+        </div>
+      </dialog>
+
       <dialog id="detail-dialog" class="detail-drawer" aria-label="Details" {% if detail_page | default(false) %}open{% endif %}>
         <div class="detail-drawer-toolbar">
           <a href="{{ detail_parent | default('/') }}" class="btn btn-ghost" data-detail-close aria-label="Close details">
@@ -485,6 +516,7 @@ Every Street
                 "mapboxDrawJs": {{ CDN.mapbox_draw_js | tojson }},
                 "mapboxGlJs": {{ CDN.mapbox_gl_js | tojson }},
                 "observablePlot": {{ CDN.observable_plot | tojson }},
+                "three": {{ CDN.three | tojson }},
                 "topojson": {{ CDN.topojson | tojson }}
             }
         }

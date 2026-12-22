@@ -4,7 +4,7 @@
 
 {% block title %}
 
-Gas Tracking
+Fuel
 {% endblock %}
 
 
@@ -51,6 +51,20 @@ Gas Tracking
         </span>
       </div>
     </div>
+    <section class="fuel-history" id="fuel-history" aria-labelledby="fuel-history-title" hidden>
+      <h2 id="fuel-history-title">At the pump</h2>
+      <p id="fuel-history-note"></p>
+      <div class="fuel-history-charts">
+        <figure>
+          <figcaption>Price per gallon</figcaption>
+          <div class="fuel-chart"><canvas id="fuel-price-chart" role="img"></canvas></div>
+        </figure>
+        <figure id="fuel-mpg-figure">
+          <figcaption>Miles per gallon</figcaption>
+          <div class="fuel-chart"><canvas id="fuel-mpg-chart" role="img"></canvas></div>
+        </figure>
+      </div>
+    </section>
     <div class="gas-content">
       <section class="form-section">
         <div class="section-card card">

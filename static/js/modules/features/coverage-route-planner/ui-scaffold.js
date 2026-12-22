@@ -127,14 +127,6 @@ export default function initCoverageRoutePlannerUi(context = {}) {
     () => setPlannerView(root?.dataset.view === "map" ? "plan" : "map"),
     { signal }
   );
-  document.getElementById("choose-area-btn")?.addEventListener(
-    "click",
-    () => {
-      setPlannerView("plan");
-      document.querySelector(".area-selector-widget .es-select__button")?.focus();
-    },
-    { signal }
-  );
 
   const layers = document.getElementById("map-layers-menu");
   document.addEventListener(

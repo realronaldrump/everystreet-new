@@ -50,16 +50,7 @@ const dateManager = {
   },
 
   getSelectedDateRange() {
-    const today = dateUtils.getCurrentDate();
-    const startDate =
-      store.get("filters.startDate") ||
-      utils.getStorage(CONFIG.STORAGE_KEYS.startDate) ||
-      today;
-    const endDate =
-      store.get("filters.endDate") ||
-      utils.getStorage(CONFIG.STORAGE_KEYS.endDate) ||
-      today;
-    return { startDate, endDate };
+    return { startDate: dateUtils.getStartDate(), endDate: dateUtils.getEndDate() };
   },
 
   isMobileViewport() {

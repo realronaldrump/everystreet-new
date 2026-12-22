@@ -8,6 +8,12 @@
   background: var(--surface-0);
 }
 
+.map-matching-page .page-masthead {
+  max-width: 680px;
+  margin-inline: auto;
+  padding-inline: var(--space-4);
+}
+
 /* === Wizard Shell === */
 .mm-wizard-shell {
   max-width: 680px;

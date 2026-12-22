@@ -39,7 +39,7 @@ const routes = [
   ["/visits", "../../pages/visits.js"],
   ["/control-center", "../../pages/control-center.js"],
   ["/vehicles", "../../pages/vehicles.js"],
-  ["/gas-tracking", "../../pages/gas-tracking.js", ["map"]],
+  ["/gas-tracking", "../../pages/gas-tracking.js", ["map", "chart"]],
   ["/map-matching", "../../pages/map-matching.js", ["map"]],
   ["/coverage-management", "../../pages/coverage-management.js", ["map"]],
   ["/coverage-management/*", "../../pages/coverage-journal.js", ["map"]],

@@ -55,14 +55,6 @@
   transition: color var(--transition-fast);
 }
 
-.figure-band .stat-pill.filtered .figure-label {
-  color: var(--primary);
-}
-
-.figure-band .stat-pill.filtered .figure-value {
-  color: var(--primary);
-}
-
 .figure-band .stat-pill.updating .figure-value {
   animation: value-flash 0.5s ease-out;
 }
@@ -1557,56 +1549,6 @@ html:not(.light-mode) body .trips-journal-page .filter-select option {
   background: var(--surface-2);
   border-radius: var(--radius-lg);
   animation: skeleton-shimmer 1.5s infinite;
-}
-
-.trips-empty {
-  text-align: center;
-  padding: var(--space-2xl) var(--space-xl);
-  border: 1px dashed var(--manual-rule);
-  border-radius: var(--radius-lg);
-}
-
-.empty-illustration {
-  margin-bottom: var(--space-md);
-}
-
-.empty-icon {
-  font-size: var(--font-size-xl);
-  display: block;
-  color: var(--text-tertiary);
-}
-
-.empty-title {
-  font-family: var(--font-display);
-  font-size: var(--font-size-xl);
-  font-weight: 700;
-  color: var(--text-primary);
-  margin: 0 0 var(--space-sm);
-}
-
-.empty-text {
-  font-size: var(--font-size-lg);
-  color: var(--text-secondary);
-  margin-bottom: var(--space-xl);
-  max-width: 400px;
-  margin-left: auto;
-  margin-right: auto;
-  line-height: 1.6;
-}
-
-.empty-actions {
-  display: flex;
-  gap: var(--space-md);
-  justify-content: center;
-  flex-wrap: wrap;
-}
-
-.trips-journal-page .empty-actions .btn {
-  gap: var(--space-sm);
-  padding: var(--space-md) var(--space-xl);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-md);
-  font-weight: 600;
 }
 
 /* ============================================
