@@ -907,8 +907,14 @@ html:not(.light-mode) body .trips-journal-page .filter-select option {
   background: transparent;
   color: inherit;
   font: inherit;
+  letter-spacing: var(--tracking-label);
   text-align: inherit;
+  text-transform: inherit;
   cursor: pointer;
+}
+
+.trip-table-heading > .trip-table-heading-label {
+  padding: var(--space-sm) var(--space-md);
 }
 
 .trip-table-sort-btn:hover,
@@ -1003,6 +1009,10 @@ html:not(.light-mode) body .trips-journal-page .filter-select option {
   color: var(--text-tertiary);
   font-size: var(--font-size-sm);
   line-height: 1.35;
+}
+
+.trip-table-date {
+  white-space: nowrap;
 }
 
 .trip-table-trip {

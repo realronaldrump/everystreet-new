@@ -66,7 +66,7 @@ test("geometry preview renderer uses cached image background when available", ()
   );
   assert.match(markup, /<img\b[^>]*loading="lazy"[^>]*decoding="async"/);
   assert.match(markup, /fetchpriority="low"/);
-  assert.match(markup, /preserveAspectRatio="none"/);
+  assert.match(markup, /preserveAspectRatio="xMidYMid slice"/);
   assert.doesNotMatch(markup, /<image\b/);
   assert.doesNotMatch(markup, /data-layer="grid"/);
 });

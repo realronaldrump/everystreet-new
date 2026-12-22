@@ -384,6 +384,7 @@
   margin: 0;
 }
 
+.export-summary-empty.hidden,
 .export-summary-list.hidden {
   display: none;
 }

@@ -1,7 +1,7 @@
 import { computeBounds } from "./geometry.js";
 
 const VIEWBOX_WIDTH = 160;
-const VIEWBOX_HEIGHT = 120;
+const VIEWBOX_HEIGHT = 90;
 const PREVIEW_PADDING = 12;
 const MIN_BOUND_SPAN = 0.0025;
 const MAX_MERCATOR_LAT = 85.0511;
@@ -327,7 +327,7 @@ function buildGeometryPreviewMarkup(geometry, colors, options = {}) {
     <svg
       class="${hasMapBackground ? "map-preview-boundary" : "map-preview-graphic"}"
       viewBox="0 0 ${VIEWBOX_WIDTH} ${VIEWBOX_HEIGHT}"
-      preserveAspectRatio="${hasMapBackground ? "none" : "xMidYMid meet"}"
+      preserveAspectRatio="${hasMapBackground ? "xMidYMid slice" : "xMidYMid meet"}"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
       data-preview-geometry="${geometry.type}"

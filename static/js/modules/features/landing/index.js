@@ -289,10 +289,9 @@ export default function initLandingPage({ signal, cleanup, api } = {}) {
     }
     const gasStats = gas.status === "fulfilled" ? gas.value : null;
     const fillup = els.lastFillup?.querySelector(".meta-value");
-    if (gasStats && fillup) {
-      fillup.textContent = gasStats.average_mpg
-        ? gasStats.average_mpg.toFixed(1)
-        : "--";
+    if (fillup) {
+      els.lastFillup.hidden = !gasStats?.average_mpg;
+      fillup.textContent = gasStats?.average_mpg?.toFixed(1) ?? "";
     }
     records.update({
       insights: insights.status === "fulfilled" ? insights.value : null,

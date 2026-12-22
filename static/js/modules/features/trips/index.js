@@ -1118,15 +1118,21 @@ function renderTripsTableHead(columns) {
   const activeDefinition =
     TRIP_SORT_DEFINITIONS[normalizeTripSort(appliedTripSort)] ||
     TRIP_SORT_DEFINITIONS[DEFAULT_TRIP_SORT];
+  // Several columns can sort by the same field; mark the first one shown.
+  const sortedColumn = columns.find((column) => {
+    const sortKey = getColumnSortKey(column);
+    return (
+      column.sortable !== false &&
+      Boolean(sortKey) &&
+      activeDefinition.column === getSortColumnForKey(sortKey)
+    );
+  });
 
   const cells = columns
     .map((column) => {
       const alignClass = column.align === "right" ? " is-right" : "";
       const sortKey = getColumnSortKey(column);
-      const isActiveSort =
-        column.sortable !== false &&
-        Boolean(sortKey) &&
-        activeDefinition.column === getSortColumnForKey(sortKey);
+      const isActiveSort = column === sortedColumn;
       const sortClass = isActiveSort ? " is-sorted" : "";
       const directionIcon =
         activeDefinition.dir === "asc" ? "fa-arrow-up" : "fa-arrow-down";
