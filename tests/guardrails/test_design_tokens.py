@@ -54,6 +54,15 @@ def test_page_css_has_no_raw_hex_colors() -> None:
     assert not (violations := _matches(PAGE_CSS, HEX_COLOR)), "\n".join(violations)
 
 
+def test_native_controls_follow_the_edition() -> None:
+    # Declared once per edition; a page-local copy would miss the other one.
+    declared = re.compile(r"color-scheme\s*:\s*(\w+)\s*;")
+    found = [
+        (path, value) for path in ALL_CSS for value in declared.findall(_read(path))
+    ]
+    assert found == [(VARIABLES_CSS, "dark"), (VARIABLES_CSS, "light")]
+
+
 def test_css_uses_type_scale_tokens() -> None:
     # forms.css pins a literal 16px so iOS Safari does not zoom on focus.
     exempt = {CSS_ROOT / "components" / "forms.css"}

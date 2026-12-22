@@ -18,6 +18,10 @@
    ============================================================ */
 
 :root {
+  /* Native checkboxes, scrollbars and date fields follow the edition, not the
+     system setting. */
+  color-scheme: dark;
+
   /* Categorical inks, mixed from the manual's spot colours so charts
      print in the same family. Mid-tones read on both editions.
      Chart order is fixed: cobalt, ochre, steel, coral, slate, purple. */
@@ -363,6 +367,8 @@
 /* Light mode overrides — warm paper, like a printed street map */
 html.light-mode,
 html.light-mode body {
+  color-scheme: light;
+
   --surface-deep: #f7f0e1;
   --surface-0: #f1e8d5;
   --surface-1: #f5eddd;

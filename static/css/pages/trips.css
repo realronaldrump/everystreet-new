@@ -512,7 +512,6 @@ html.light-mode body .trips-journal-page .sort-select {
   background: var(--surface-1);
   font-size: var(--font-size-md);
   color: var(--text-primary);
-  color-scheme: dark;
   transition: all var(--transition-fast);
   width: 100%;
 }
@@ -533,11 +532,6 @@ html.light-mode body .trips-journal-page .sort-select {
 .filter-group input.has-value {
   border-color: var(--manual-rule);
   background: var(--manual-paper-shade);
-}
-
-html.light-mode body .trips-journal-page .sort-select,
-html.light-mode body .trips-journal-page .filter-select {
-  color-scheme: light;
 }
 
 .sort-select option,
