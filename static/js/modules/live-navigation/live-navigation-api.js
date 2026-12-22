@@ -67,12 +67,14 @@ const LiveNavigationAPI = {
   },
 
   /**
-   * Fetch coverage segments for a coverage area
+   * Fetch the actual driven and missing portions, each with its own length.
    * @param {string} areaId
    * @returns {Promise<Object>} GeoJSON data
    */
   async fetchCoverageSegments(areaId) {
-    const data = await apiClient.get(`/api/coverage/areas/${areaId}/streets/all`);
+    const data = await apiClient.get(
+      `/api/coverage/areas/${areaId}/streets/all?render_parts=true`
+    );
     if (!data.features || !Array.isArray(data.features)) {
       throw new Error("No segment data in response");
     }

@@ -123,7 +123,7 @@ const dataManager = {
         })
       );
 
-      this._updateMetricsFromTripBundle(bundle);
+      this._updateMetricsFromTripBundle(bundle, coverageClip.enabled);
       return bundle;
     } catch (error) {
       if (isAbortError(error)) {
@@ -202,9 +202,10 @@ const dataManager = {
     );
   },
 
-  _updateMetricsFromTripBundle(bundle) {
+  _updateMetricsFromTripBundle(bundle, clippedToArea) {
     const summary = bundle?.summary || {};
     const metrics = {
+      clippedToArea,
       totalTrips: Number(bundle?.trip_count || 0),
       totalDistanceMiles: Number(summary.total_distance_miles || 0),
       avgDistanceMiles: Number(summary.avg_distance_miles || 0),

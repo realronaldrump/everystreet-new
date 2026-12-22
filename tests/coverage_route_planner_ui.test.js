@@ -190,3 +190,20 @@ test("mobile plan/map switching removes obscured controls from keyboard access",
   assert.equal(node("control-panel").inert, false);
   assert.equal(map.inert, false);
 });
+
+test("the planner cannot round a small remaining gap into a completed area", () => {
+  const almost = {
+    id: "a",
+    display_name: "Test",
+    coverage_percentage: 99.999,
+    driveable_length_miles: 100,
+    driven_length_miles: 99.999,
+    is_complete: false,
+  };
+  ui.populateAreaSelect([almost]);
+  ui.updateAreaStats(almost);
+  assert.match(ui.areaSelect.children[0].textContent, /99\.9% driven/);
+  assert.equal(node("area-coverage").textContent, "99.9%");
+  ui.updateAreaStats({ ...almost, is_complete: true, coverage_percentage: 100 });
+  assert.equal(node("area-coverage").textContent, "100%");
+});

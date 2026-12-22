@@ -3,6 +3,7 @@
  * DOM element caching and UI updates.
  */
 
+import { formatPercent } from "../features/coverage-journal/format.js";
 import { MPS_TO_MPH } from "../utils/geo-math.js";
 import { DURATION_LABELS, NAV_STATES } from "./live-navigation-config.js";
 import {
@@ -253,7 +254,10 @@ class LiveNavigationUI {
       this.elements.previewTurns.textContent = data.turnCount || 0;
     }
     if (this.elements.previewCoverage) {
-      this.elements.previewCoverage.textContent = `${(data.coveragePercent || 0).toFixed(2)}%`;
+      this.elements.previewCoverage.textContent = formatPercent(data.coveragePercent, {
+        complete: data.coverageComplete,
+        digits: 2,
+      });
     }
   }
 
@@ -484,7 +488,7 @@ class LiveNavigationUI {
     }
   }
 
-  updateCoverageProgress(baselinePercent, livePercent) {
+  updateCoverageProgress(baselinePercent, livePercent, complete) {
     if (this.elements.coverageProgressBaseline) {
       this.elements.coverageProgressBaseline.style.width = `${baselinePercent}%`;
     }
@@ -492,17 +496,19 @@ class LiveNavigationUI {
       this.elements.coverageProgressLive.style.width = `${livePercent}%`;
     }
     if (this.elements.coverageProgressValue) {
-      this.elements.coverageProgressValue.textContent = `${livePercent.toFixed(1)}%`;
+      this.elements.coverageProgressValue.textContent = formatPercent(livePercent, {
+        complete,
+      });
     }
   }
 
-  initializeCoverageDisplay(baselinePercent) {
-    this.updateCoverageProgress(baselinePercent, baselinePercent);
+  initializeCoverageDisplay(baselinePercent, complete) {
+    this.updateCoverageProgress(baselinePercent, baselinePercent, complete);
   }
 
   // === Setup Summary ===
 
-  updateSetupSummary(totalDistance, turnCount, coveragePercent) {
+  updateSetupSummary(totalDistance, turnCount, coveragePercent, complete) {
     const el = this.elements.setupSummary;
     if (!el) {
       return;
@@ -519,7 +525,7 @@ class LiveNavigationUI {
       </div>
       <div class="summary-item">
         <span>Coverage</span>
-        <span>${coveragePercent.toFixed(2)}%</span>
+        <span>${formatPercent(coveragePercent, { complete, digits: 2 })}</span>
       </div>
     `;
   }

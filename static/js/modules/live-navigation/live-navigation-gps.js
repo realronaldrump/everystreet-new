@@ -6,6 +6,10 @@
 import geolocationService from "../geolocation-service.js";
 import { bearing, distanceMeters } from "./live-navigation-geo.js";
 
+export function fixTime(timestamp) {
+  return typeof timestamp === "string" ? Date.parse(timestamp) : timestamp;
+}
+
 /**
  * GPS handler class for live navigation navigation
  */
@@ -26,9 +30,7 @@ class LiveNavigationGPS {
     this.speedSamples = [];
 
     // Progress smoothing
-    this.progressHistory = [];
-    this.lastValidProgress = 0;
-    this.lastProgressTime = Date.now();
+    this.resetSmoothing();
   }
 
   /**
@@ -65,7 +67,7 @@ class LiveNavigationGPS {
           accuracy,
           heading,
           speed,
-          timestamp: position.timestamp || Date.now(),
+          timestamp: position.timestamp ?? Date.now(),
         };
 
         onPosition(fix);
@@ -119,14 +121,18 @@ class LiveNavigationGPS {
   resolveHeading(fix, closest, routeCoords) {
     let heading = Number.isFinite(fix.heading) ? fix.heading : null;
 
-    if (!heading && this.lastPosition) {
+    if (
+      heading === null &&
+      this.lastPosition &&
+      (this.lastPosition.lon !== fix.lon || this.lastPosition.lat !== fix.lat)
+    ) {
       heading = bearing(
         [this.lastPosition.lon, this.lastPosition.lat],
         [fix.lon, fix.lat]
       );
     }
 
-    if (!heading && closest && closest.index < routeCoords.length - 1) {
+    if (heading === null && closest && closest.index < routeCoords.length - 1) {
       heading = bearing(routeCoords[closest.index], routeCoords[closest.index + 1]);
     }
 
@@ -140,23 +146,30 @@ class LiveNavigationGPS {
    * @returns {number|null} Speed in m/s
    */
   resolveSpeed(fix) {
-    let speedMps = Number.isFinite(fix.speed) ? fix.speed : null;
+    const now = fixTime(fix.timestamp);
+    if (
+      !Number.isFinite(now) ||
+      (this.lastPositionTime !== null && now <= this.lastPositionTime)
+    ) {
+      return this.getAverageSpeed();
+    }
+    let speedMps = Number.isFinite(fix.speed) && fix.speed >= 0 ? fix.speed : null;
 
-    if (speedMps === null && this.lastPosition && this.lastPositionTime) {
-      const now = fix.timestamp;
-      const last = this.lastPositionTime;
-      const deltaTime = (now - last) / 1000;
-
-      if (deltaTime > 0) {
-        const distance = distanceMeters(
-          [this.lastPosition.lon, this.lastPosition.lat],
-          [fix.lon, fix.lat]
-        );
-        speedMps = distance / deltaTime;
-      }
+    if (this.lastPositionTime !== null && now - this.lastPositionTime > 120000) {
+      this.speedSamples = [];
+    } else if (
+      speedMps === null &&
+      this.lastPosition &&
+      this.lastPositionTime !== null
+    ) {
+      const distance = distanceMeters(
+        [this.lastPosition.lon, this.lastPosition.lat],
+        [fix.lon, fix.lat]
+      );
+      speedMps = distance / ((now - this.lastPositionTime) / 1000);
     }
 
-    if (speedMps !== null && Number.isFinite(speedMps)) {
+    if (Number.isFinite(speedMps) && speedMps <= this.config.maxSpeedMps) {
       this.speedSamples.push(speedMps);
       if (this.speedSamples.length > this.config.maxSpeedSamples) {
         this.speedSamples.shift();
@@ -165,7 +178,7 @@ class LiveNavigationGPS {
 
     // Update last position
     this.lastPosition = { lat: fix.lat, lon: fix.lon };
-    this.lastPositionTime = fix.timestamp;
+    this.lastPositionTime = now;
 
     return this.getAverageSpeed();
   }
@@ -187,55 +200,40 @@ class LiveNavigationGPS {
    * @param {number} rawProgress - Raw progress distance
    * @returns {number} Smoothed progress
    */
-  smoothProgress(rawProgress) {
-    const now = Date.now();
+  smoothProgress(rawProgress, now = Date.now()) {
+    if (!Number.isFinite(now) || now <= this.lastProgressTime)
+      return this.lastValidProgress;
     const timeDelta = (now - this.lastProgressTime) / 1000;
+    this.lastProgressTime = now;
+    // Rejected GPS jumps must not influence the moving average on later fixes.
+    if (this.lastValidProgress - rawProgress > this.config.maxReverseJumpMeters) {
+      if (++this.reverseSamples < 3) return this.lastValidProgress;
+      this.progressHistory = [];
+    }
+    this.reverseSamples = 0;
 
-    // Add to history
-    this.progressHistory.push(rawProgress);
+    const limit = this.lastValidProgress + this.config.maxSpeedMps * timeDelta;
+    const clampedProgress = Math.min(rawProgress, limit);
+    this.progressHistory.push(clampedProgress);
     if (this.progressHistory.length > this.config.maxProgressHistoryLength) {
       this.progressHistory.shift();
     }
 
-    // Rule 1: Reject large reverse jumps unless confirmed by multiple samples
-    if (this.lastValidProgress - rawProgress > this.config.maxReverseJumpMeters) {
-      const reverseCount = this.progressHistory.filter(
-        (p) => p < this.lastValidProgress - this.config.maxReverseJumpMeters
-      ).length;
-
-      // Require 3+ confirmations before accepting regression
-      if (reverseCount < 3) {
-        return this.lastValidProgress;
-      }
-    }
-
-    // Rule 2: Clamp forward jumps to physically possible speed
-    const maxForward = this.config.maxSpeedMps * timeDelta;
-    let clampedProgress = rawProgress;
-    if (rawProgress - this.lastValidProgress > maxForward && timeDelta > 0) {
-      clampedProgress = this.lastValidProgress + maxForward;
-    }
-
-    // Rule 3: Weighted moving average for smoothness
     const avg =
       this.progressHistory.reduce((a, b) => a + b, 0) / this.progressHistory.length;
 
-    // Blend: 70% current, 30% average
-    const smoothed = clampedProgress * 0.7 + avg * 0.3;
-
-    this.lastValidProgress = smoothed;
-    this.lastProgressTime = now;
-
-    return smoothed;
+    this.lastValidProgress = Math.min(limit, clampedProgress * 0.7 + avg * 0.3);
+    return this.lastValidProgress;
   }
 
   /**
    * Reset smoothing state
    */
-  resetSmoothing() {
-    this.progressHistory = [];
-    this.lastValidProgress = 0;
-    this.lastProgressTime = Date.now();
+  resetSmoothing(progress = 0, now = Date.now()) {
+    this.progressHistory = [progress];
+    this.lastValidProgress = progress;
+    this.lastProgressTime = now;
+    this.reverseSamples = 0;
   }
 
   /**

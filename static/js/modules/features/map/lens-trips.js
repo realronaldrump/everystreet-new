@@ -9,6 +9,7 @@
 import store from "../../core/store.js";
 import layerManager from "../../layer-manager.js";
 import mapManager from "../../map-manager.js";
+import { formatMiles } from "../coverage-journal/format.js";
 import {
   escapeHtml,
   formatCurrency,
@@ -38,8 +39,15 @@ export function formatDurationShort(seconds) {
   return `${Math.max(1, minutes)}m`;
 }
 
-function tripDetailRows(trip) {
+export function tripJournalDistance(trip) {
+  return formatMiles(trip.coverage_distance_miles ?? trip.distance_miles);
+}
+
+export function tripDetailRows(trip) {
   const rows = [];
+  if (trip.coverage_distance_miles != null && trip.distance_miles != null) {
+    rows.push(["Full trip", formatMiles(trip.distance_miles)]);
+  }
   if (trip.start_location) {
     rows.push(["From", trip.start_location]);
   }
@@ -197,8 +205,7 @@ export default function createTripsLens({ registerCleanup }) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "journal-row-main";
-      const distance =
-        trip.distance_miles != null ? `${trip.distance_miles.toFixed(1)} mi` : "—";
+      const distance = tripJournalDistance(trip);
       button.innerHTML =
         `<span class="journal-time">${escapeHtml(formatTripTime(trip.start_time, zone, TIME_FORMAT, undefined))}</span>` +
         `<span class="journal-dest">${escapeHtml(trip.destination || "Unknown destination")}</span>` +

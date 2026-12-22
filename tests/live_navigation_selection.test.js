@@ -146,3 +146,120 @@ test("loadRoute auto-generates when selected area has no optimal route", async (
     LiveNavigationAPI.fetchOptimalRouteGpx = originalFetchOptimalRouteGpx;
   }
 });
+
+function activeNavigator() {
+  global.window.matchMedia = () => ({ matches: false });
+  const controller = new LiveNavigationNavigator();
+  controller.routeLoaded = true;
+  controller.selectedAreaId = "area";
+  controller.isNavigating = true;
+  controller.ui.elements.coverageProgressValue = {};
+  controller.ui.elements.startBtn = {};
+  controller.ui.elements.setupStatus = { style: {} };
+  return controller;
+}
+
+test("ending navigation discards provisional credit and reloads changed history", async (t) => {
+  const controller = activeNavigator();
+  const road = {
+    type: "Feature",
+    id: "a",
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [-107, 39],
+        [-106.999, 39],
+      ],
+    },
+    properties: { segment_id: "a", section_length_miles: 0.054, status: "undriven" },
+  };
+  let loads = 0;
+  t.mock.method(LiveNavigationAPI, "fetchCoverageSegments", async () => {
+    loads++;
+    const extra = {
+      ...road,
+      id: "b",
+      properties: {
+        ...road.properties,
+        segment_id: "b",
+        status: "driven",
+      },
+    };
+    return {
+      features: loads === 1 ? [road] : [road, extra],
+      area_version: 1,
+      coverage_revision: loads,
+    };
+  });
+  t.mock.method(LiveNavigationAPI, "fetchCoverageArea", async () => ({
+    coverage_percentage: 50,
+    coverage_revision: 2,
+    area_version: 1,
+  }));
+  await controller.coverage.loadSegments("area");
+  controller.coverage.checkSegmentCoverage({ lon: -107, lat: 39, timestamp: 1000 });
+  controller.coverage.checkSegmentCoverage({
+    lon: -106.999,
+    lat: 39,
+    timestamp: 10000,
+  });
+  assert.equal(controller.coverage.getCoverageStats().sessionSegments, 1);
+
+  await controller.endNavigation();
+  assert.equal(controller.isNavigating, false);
+  assert.equal(controller.coverage.getCoverageStats().sessionIncrease, 0);
+  assert.equal(controller.coverage.getCoverageStats().percentage, 50);
+  assert.equal(controller.ui.elements.coverageProgressValue.textContent, "50.0%");
+  assert.equal(controller.ui.elements.startBtn.disabled, false);
+  assert.equal(loads, 2);
+});
+
+test("an offline stop resets the preview without losing confirmed progress", async (t) => {
+  const controller = activeNavigator();
+  controller.coverageBaseline = { percentage: 42, complete: false };
+  controller.coverage.previous = { coordinates: [-107, 39], time: 1234 };
+  t.mock.method(LiveNavigationAPI, "fetchCoverageArea", async () => {
+    throw new Error("offline");
+  });
+  await controller.endNavigation();
+  assert.equal(controller.coverage.previous, null);
+  assert.equal(controller.ui.elements.coverageProgressValue.textContent, "42.0%");
+  assert.equal(controller.ui.elements.startBtn.disabled, false);
+  assert.match(controller.ui.elements.setupStatus.textContent, /refresh/i);
+});
+
+test("a late End response cannot replace the next area's baseline", async (t) => {
+  const controller = activeNavigator();
+  let resolveRequest;
+  t.mock.method(
+    LiveNavigationAPI,
+    "fetchCoverageArea",
+    () =>
+      new Promise((resolve) => {
+        resolveRequest = resolve;
+      })
+  );
+  const pending = controller.endNavigation();
+  controller.selectedAreaId = "next";
+  controller.coverageBaseline = { percentage: 12, complete: false };
+  resolveRequest({ coverage_percentage: 100, is_complete: true });
+  await pending;
+  assert.equal(controller.coverageBaseline.percentage, 12);
+});
+
+test("a location error cannot bridge the previous GPS fix into the next session", async (t) => {
+  const controller = activeNavigator();
+  controller.ui.elements.navStatus = { style: {} };
+  controller.coverage.previous = { coordinates: [-107, 39], time: 1234 };
+  t.mock.method(LiveNavigationAPI, "fetchCoverageArea", async () => ({
+    coverage_percentage: 0,
+    coverage_revision: null,
+  }));
+  await controller.handleGeolocationError(new Error("Location request timeout."));
+  assert.equal(
+    controller.ui.elements.navStatus.textContent,
+    "Location request timeout."
+  );
+  assert.equal(controller.coverage.previous, null);
+  assert.equal(controller.isNavigating, false);
+});

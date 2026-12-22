@@ -1,4 +1,5 @@
 import { syncAppSelect } from "../ui/app-select.js";
+import { formatPercent } from "../features/coverage-journal/format.js";
 import { revealPlannerSection } from "../features/coverage-route-planner/ui-scaffold.js";
 import notificationManager from "../ui/notifications.js";
 import { getRemainingDriveableMiles } from "../features/navigation-core/coverage-areas.js";
@@ -60,10 +61,11 @@ export class OptimalRouteUI {
       const status = area.status || "";
       const isProcessing = this.isCoverageCalculationActive(status);
       option.value = String(areaId);
-      const coverage = area.coverage_percentage?.toFixed(2) || 0;
-      const label = `${areaName.split(",").slice(0, 2).join(",")} · ${Number(coverage).toFixed(1)}% driven`;
+      const coverage = area.coverage_percentage ?? 0;
+      const percent = formatPercent(coverage, { complete: area.is_complete });
+      const label = `${areaName.split(",").slice(0, 2).join(",")} · ${percent} driven`;
       option.textContent = isProcessing ? `${label} (calculating coverage)` : label;
-      option.dataset.coverage = coverage;
+      option.dataset.coverage = String(coverage);
       option.dataset.status = String(status || "");
       option.dataset.processing = isProcessing ? "true" : "false";
       option.disabled = isProcessing;
@@ -174,8 +176,7 @@ export class OptimalRouteUI {
     const mapEmpty = document.getElementById("map-empty-state");
     const fitButton = document.getElementById("fit-area-btn");
     if (mapTitle)
-      mapTitle.textContent =
-        area?.display_name?.split(",")[0] || "No area selected";
+      mapTitle.textContent = area?.display_name?.split(",")[0] || "No area selected";
     if (mapEmpty) mapEmpty.hidden = Boolean(area);
     if (fitButton) fitButton.disabled = !area;
     this.areaIsComplete = Boolean(area?.is_complete);
@@ -192,6 +193,7 @@ export class OptimalRouteUI {
     }
 
     const coverage = Math.min(100, Math.max(0, Number(area.coverage_percentage) || 0));
+    const percent = formatPercent(coverage, { complete: this.areaIsComplete });
     const drivenMiles = Number(area.driven_length_miles) || 0;
     const remainingMiles = getRemainingDriveableMiles(area);
     const remainingMeters = remainingMiles === null ? null : remainingMiles * MI_TO_M;
@@ -204,7 +206,7 @@ export class OptimalRouteUI {
     const coverageBar = document.getElementById("area-coverage-bar");
 
     if (coverageValue) {
-      coverageValue.textContent = `${coverage.toFixed(1)}%`;
+      coverageValue.textContent = percent;
     }
     if (remainingValue) {
       remainingValue.textContent = remainingLabel;
@@ -225,7 +227,7 @@ export class OptimalRouteUI {
       emptyHint.style.display = "none";
     }
     if (subtitle) {
-      subtitle.textContent = `${coverage.toFixed(1)}% driven · ${remainingLabel} remaining`;
+      subtitle.textContent = `${percent} driven · ${remainingLabel} remaining`;
     }
     areaStats.style.display = "block";
   }

@@ -4,7 +4,18 @@
  */
 
 import { NAV_STATES } from "./live-navigation-config.js";
-import { distanceMeters } from "./live-navigation-geo.js";
+import { projectToSegment } from "./live-navigation-geo.js";
+
+function nearestOnRoute(point, route, start = 0, radius = Infinity) {
+  let best = null;
+  for (let i = start; i < route.length - 1; i++) {
+    const projected = projectToSegment(point, route[i], route[i + 1]);
+    if (projected.distance < radius && (!best || projected.distance < best.distance)) {
+      best = { ...projected, index: i };
+    }
+  }
+  return best;
+}
 
 /**
  * State machine for live navigation.
@@ -82,7 +93,12 @@ class LiveNavigationState {
     offerResumeCallback
   ) {
     // Check for arrival
-    if (remaining < 25 && this.currentState !== NAV_STATES.ARRIVED) {
+    if (
+      !offRoute &&
+      remaining < 25 &&
+      closest.distance < 25 &&
+      this.currentState !== NAV_STATES.ARRIVED
+    ) {
       this.transitionTo(NAV_STATES.ARRIVED);
       return;
     }
@@ -113,7 +129,7 @@ class LiveNavigationState {
    * @returns {{index: number, point: [number, number], distanceFromUser: number, isAtStart: boolean}}
    */
   findSmartStartPoint(userPosition, routeCoords) {
-    if (!userPosition || !routeCoords.length) {
+    if (!userPosition || routeCoords.length < 2) {
       return {
         index: 0,
         point: routeCoords[0],
@@ -123,26 +139,16 @@ class LiveNavigationState {
     }
 
     const userCoord = [userPosition.lon, userPosition.lat];
-    let bestIndex = 0;
-    let bestDistance = Infinity;
-
-    for (let i = 0; i < routeCoords.length; i++) {
-      const dist = distanceMeters(userCoord, routeCoords[i]);
-      if (dist < bestDistance) {
-        bestDistance = dist;
-        bestIndex = i;
-      }
-    }
-
-    this.smartStartIndex = bestIndex;
-    this.smartStartPoint = routeCoords[bestIndex];
-    this.smartStartDistance = bestDistance;
+    const best = nearestOnRoute(userCoord, routeCoords);
+    this.smartStartIndex = best.index;
+    this.smartStartPoint = best.point;
+    this.smartStartDistance = best.distance;
 
     return {
-      index: bestIndex,
+      index: best.index,
       point: this.smartStartPoint,
-      distanceFromUser: bestDistance,
-      isAtStart: bestDistance <= this.config.startThresholdMeters,
+      distanceFromUser: best.distance,
+      isAtStart: best.distance <= this.config.startThresholdMeters,
     };
   }
 
@@ -154,27 +160,12 @@ class LiveNavigationState {
    * @returns {{index: number, point: [number, number], distance: number}|null}
    */
   findNearestPointAhead(userCoord, routeCoords, lastClosestIndex) {
-    const searchStart = Math.max(0, lastClosestIndex);
-    let bestIndex = -1;
-    let bestDistance = Infinity;
-
-    for (let i = searchStart; i < routeCoords.length; i++) {
-      const dist = distanceMeters(userCoord, routeCoords[i]);
-      if (dist < bestDistance && dist < this.config.resumeSearchRadiusMeters) {
-        bestDistance = dist;
-        bestIndex = i;
-      }
-    }
-
-    if (bestIndex >= 0) {
-      return {
-        index: bestIndex,
-        point: routeCoords[bestIndex],
-        distance: bestDistance,
-      };
-    }
-
-    return null;
+    return nearestOnRoute(
+      userCoord,
+      routeCoords,
+      Math.max(0, lastClosestIndex),
+      this.config.resumeSearchRadiusMeters
+    );
   }
 
   /**

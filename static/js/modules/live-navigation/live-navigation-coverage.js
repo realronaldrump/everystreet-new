@@ -126,25 +126,39 @@ function winningIntervals(candidates) {
       .sort((a, b) => offset(a) - offset(b));
     if (!best || (second && offset(second) - offset(best) < AMBIGUITY_METERS)) continue;
     if (!result.has(best.id)) result.set(best.id, []);
-    result.get(best.id).push([best.position(low), best.position(high)].sort((a, b) => a - b));
+    result
+      .get(best.id)
+      .push([best.position(low), best.position(high)].sort((a, b) => a - b));
   }
   return result;
 }
 
-export function traceIntervals(coordinates, previous, current, referenceLat, tolerance) {
-  const rows = traceCandidates(0, coordinates, previous, current, referenceLat, tolerance);
+export function traceIntervals(
+  coordinates,
+  previous,
+  current,
+  referenceLat,
+  tolerance
+) {
+  const rows = traceCandidates(
+    0,
+    coordinates,
+    previous,
+    current,
+    referenceLat,
+    tolerance
+  );
   return mergeIntervals(winningIntervals(rows).get(0) || []);
 }
 
 export default class LiveNavigationCoverage {
   constructor() {
     this.segmentIndex = new Map();
-    this.drivenSegmentIds = new Set();
     this.undrivenSegmentIds = new Set();
+    this.remainingSections = new Map();
     this.coveredIntervals = new Map();
     this.spatialGrid = new Map();
     this.loadRevision = 0;
-    this.selectedAreaId = null;
     this.reset();
   }
   setCallbacks({ onMapUpdate, onCoverageUpdate, onCoverageIssue }) {
@@ -153,29 +167,27 @@ export default class LiveNavigationCoverage {
     this.onCoverageIssue = onCoverageIssue;
   }
   async loadSegments(areaId) {
-    const revision = ++this.loadRevision;
     this.reset();
+    const revision = this.loadRevision;
     this.selectedAreaId = areaId;
     try {
       const data = await LiveNavigationAPI.fetchCoverageSegments(areaId);
       if (revision !== this.loadRevision) return;
-      const features = [];
+      this.coverageRevision = data.coverage_revision;
+      this.areaVersion = data.area_version;
       for (const feature of data.features) {
         const p = feature.properties;
         if (!p?.segment_id || p.status === "undriveable") continue;
-        feature.id = p.segment_id;
-        this.segmentIndex.set(p.segment_id, feature);
-        const intervals = mergeIntervals(p.intervals || []);
-        this.coveredIntervals.set(p.segment_id, intervals);
-        this.totalSegmentLength += p.length_miles * MI_TO_M;
-        this.drivenSegmentLength += fraction(intervals) * p.length_miles * MI_TO_M;
-        (p.status === "driven" ? this.drivenSegmentIds : this.undrivenSegmentIds).add(
-          p.segment_id
-        );
-        features.push(feature);
+        // A section's geometry is already clipped. Its parent's intervals and
+        // full length must never be applied again to the individual section.
+        if (!(p.section_length_miles > 0) || this.segmentIndex.has(feature.id))
+          continue;
+        this.segmentIndex.set(feature.id, feature);
+        this.totalSegmentLength += p.section_length_miles * MI_TO_M;
       }
-      this.referenceLat = features[0]?.geometry?.coordinates?.[0]?.[1] || 0;
-      for (const feature of features) {
+      this.referenceLat =
+        this.segmentIndex.values().next().value?.geometry.coordinates[0][1] ?? 0;
+      for (const feature of this.segmentIndex.values()) {
         const points = feature.geometry.coordinates.map((point) =>
           toXY(point, this.referenceLat)
         );
@@ -197,20 +209,39 @@ export default class LiveNavigationCoverage {
           }
         }
       }
-      this.onMapUpdate?.({
-        type: "init",
-        features,
-        drivenIds: [...this.drivenSegmentIds],
-      });
-      this.onCoverageUpdate?.(this.getCoverageStats());
+      this.discardPreview();
     } catch (error) {
-      if (revision === this.loadRevision)
+      if (revision === this.loadRevision) {
+        this.reset();
         this.onCoverageIssue?.({
           message: `Coverage preview is unavailable: ${error.message}`,
         });
+      }
     }
   }
+  discardPreview() {
+    this.undrivenSegmentIds.clear();
+    this.remainingSections.clear();
+    this.coveredIntervals.clear();
+    this.previous = null;
+    this.drivenSegmentLength = 0;
+    this.liveCoverageIncrease = 0;
+    this.sessionSegmentsCompleted = 0;
+    for (const [id, feature] of this.segmentIndex) {
+      const p = feature.properties;
+      if (p.status === "driven") {
+        this.drivenSegmentLength += p.section_length_miles * MI_TO_M;
+      } else {
+        this.undrivenSegmentIds.add(id);
+        const count = this.remainingSections.get(p.segment_id) || 0;
+        this.remainingSections.set(p.segment_id, count + 1);
+      }
+    }
+    this.onMapUpdate?.({ type: "init", features: [...this.segmentIndex.values()] });
+    this.onCoverageUpdate?.(this.getCoverageStats());
+  }
   checkSegmentCoverage(position) {
+    if (!this.segmentIndex.size) return;
     const current = [position.lon, position.lat];
     const stamp = position.timestamp ?? Date.now();
     const time = typeof stamp === "string" ? Date.parse(stamp) : stamp;
@@ -264,20 +295,19 @@ export default class LiveNavigationCoverage {
       if (!this.undrivenSegmentIds.has(id)) continue;
       const feature = this.segmentIndex.get(id);
       const old = this.coveredIntervals.get(id) || [];
-      const meters = feature.properties.length_miles * MI_TO_M;
+      const meters = feature.properties.section_length_miles * MI_TO_M;
       if (fraction(pieces) * meters < Math.min(1, meters / 2)) continue;
       const next = mergeIntervals([...old, ...pieces], Math.min(0.05, 1 / meters));
-      const gain =
-        Math.max(0, fraction(next) - fraction(old)) *
-        feature.properties.length_miles *
-        MI_TO_M;
+      const gain = Math.max(0, fraction(next) - fraction(old)) * meters;
       this.coveredIntervals.set(id, next);
       this.drivenSegmentLength += gain;
       this.liveCoverageIncrease += gain;
       if (fraction(next) >= 1 - 1e-9) {
         this.undrivenSegmentIds.delete(id);
-        this.drivenSegmentIds.add(id);
-        this.sessionSegmentsCompleted++;
+        const parent = feature.properties.segment_id;
+        const remaining = this.remainingSections.get(parent) - 1;
+        this.remainingSections.set(parent, remaining);
+        if (remaining === 0) this.sessionSegmentsCompleted++;
         completed.push(id);
       }
     }
@@ -286,10 +316,14 @@ export default class LiveNavigationCoverage {
     this.onCoverageUpdate?.(this.getCoverageStats());
   }
   getCoverageStats() {
+    const complete = this.totalSegmentLength > 0 && this.undrivenSegmentIds.size === 0;
     return {
-      percentage: this.totalSegmentLength
-        ? Math.min(100, (this.drivenSegmentLength / this.totalSegmentLength) * 100)
-        : 0,
+      complete,
+      percentage: complete
+        ? 100
+        : this.totalSegmentLength
+          ? Math.min(100, (this.drivenSegmentLength / this.totalSegmentLength) * 100)
+          : 0,
       drivenLength: this.drivenSegmentLength,
       totalLength: this.totalSegmentLength,
       sessionIncrease: this.liveCoverageIncrease,
@@ -298,19 +332,17 @@ export default class LiveNavigationCoverage {
     };
   }
   reset() {
+    this.loadRevision++;
+    this.selectedAreaId = null;
+    this.coverageRevision = null;
+    this.areaVersion = null;
     this.segmentIndex.clear();
-    this.drivenSegmentIds.clear();
-    this.undrivenSegmentIds.clear();
-    this.coveredIntervals.clear();
     this.spatialGrid.clear();
-    this.previous = null;
     this.totalSegmentLength = 0;
-    this.drivenSegmentLength = 0;
-    this.liveCoverageIncrease = 0;
-    this.sessionSegmentsCompleted = 0;
+    this.discardPreview();
   }
   destroy() {
-    ++this.loadRevision;
+    this.setCallbacks({});
     this.reset();
   }
 }

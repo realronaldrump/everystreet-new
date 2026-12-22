@@ -23,7 +23,7 @@ import {
   formatDistance,
   projectToSegment,
 } from "./live-navigation-geo.js";
-import LiveNavigationGPS from "./live-navigation-gps.js";
+import LiveNavigationGPS, { fixTime } from "./live-navigation-gps.js";
 import LiveNavigationMap from "./live-navigation-map.js";
 import LiveNavigationState from "./live-navigation-state.js";
 import LiveNavigationUI from "./live-navigation-ui.js";
@@ -73,6 +73,7 @@ class LiveNavigationNavigator {
     // Coverage baseline
     this.coverageBaseline = {
       percentage: 0,
+      complete: false,
     };
 
     // Navigation flags
@@ -93,6 +94,7 @@ class LiveNavigationNavigator {
 
     // Index tracking
     this.lastClosestIndex = 0;
+    this.onLiveTracking = (event) => this.handleLiveTrackingUpdate(event);
 
     // Setup callbacks
     this.setupCallbacks();
@@ -123,8 +125,12 @@ class LiveNavigationNavigator {
         this.map.updateCoverageMapLayers(update);
       },
       onCoverageUpdate: (stats) => {
-        const baselinePercent = this.coverageBaseline.percentage || 0;
-        this.ui.updateCoverageProgress(baselinePercent, stats.percentage);
+        const { percentage, complete } = this.coverageBaseline;
+        this.ui.updateCoverageProgress(
+          percentage,
+          resolveLiveCoveragePercent(percentage, stats),
+          stats.totalLength > 0 ? stats.complete : complete
+        );
       },
       onCoverageIssue: (issue) => {
         this.handleCoverageIssue(issue);
@@ -149,6 +155,7 @@ class LiveNavigationNavigator {
           estimatedTime: this.estimatedDriveTime,
           turnCount: Math.max(this.maneuvers.length - 2, 0),
           coveragePercent: this.coverageBaseline.percentage,
+          coverageComplete: this.coverageBaseline.complete,
         };
       case NAV_STATES.NAVIGATING_TO_START:
         return {
@@ -190,9 +197,7 @@ class LiveNavigationNavigator {
     await this.applyInitialSelection();
 
     // Live tracking default event
-    document.addEventListener("liveTrackingUpdated", (event) =>
-      this.handleLiveTrackingUpdate(event)
-    );
+    document.addEventListener("liveTrackingUpdated", this.onLiveTracking);
   }
 
   /**
@@ -373,6 +378,7 @@ class LiveNavigationNavigator {
       if (coverageData) {
         this.coverageBaseline = {
           percentage: coverageData.coverage_percentage || 0,
+          complete: coverageData.is_complete === true,
         };
       }
       this.optimalRouteStats = routeData
@@ -397,12 +403,12 @@ class LiveNavigationNavigator {
       this.ui.updateSetupSummary(
         this.totalDistance,
         Math.max(this.maneuvers.length - 2, 0),
-        this.coverageBaseline.percentage
+        this.coverageBaseline.percentage,
+        this.coverageBaseline.complete
       );
 
       this.routeLoaded = true;
       this.lastClosestIndex = 0;
-      this.ui.setStartEnabled(true);
       this.ui.setSetupStatus("Route loaded. Ready to navigate.");
       this.ui.setNavStatus("Route loaded.");
       this.ui.updateRouteProgress(0, this.totalDistance, this.routeName);
@@ -415,16 +421,24 @@ class LiveNavigationNavigator {
       }
 
       // Initialize coverage display
-      this.ui.initializeCoverageDisplay(this.coverageBaseline.percentage);
+      this.ui.initializeCoverageDisplay(
+        this.coverageBaseline.percentage,
+        this.coverageBaseline.complete
+      );
 
       // Load coverage segments for real-time tracking
       await this.coverage.loadSegments(this.selectedAreaId);
       if (loadEpoch !== this.routeLoadEpoch || requestedAreaId !== this.selectedAreaId)
         return;
+      this.ui.setStartEnabled(true);
 
       // Fetch ETA and show preview
       await this.fetchRouteETA();
-      if (loadEpoch !== this.routeLoadEpoch || requestedAreaId !== this.selectedAreaId)
+      if (
+        loadEpoch !== this.routeLoadEpoch ||
+        requestedAreaId !== this.selectedAreaId ||
+        this.isNavigating
+      )
         return;
       this.state.transitionTo(NAV_STATES.ROUTE_PREVIEW);
 
@@ -804,8 +818,10 @@ class LiveNavigationNavigator {
       return;
     }
 
+    const epoch = this.routeLoadEpoch;
     try {
       const position = await this.gps.getCurrentPosition();
+      if (this.isNavigating || epoch !== this.routeLoadEpoch) return;
       this.gps.lastPosition = position;
 
       const startInfo = this.state.findSmartStartPoint(position, this.routeCoords);
@@ -818,6 +834,7 @@ class LiveNavigationNavigator {
           [position.lon, position.lat],
           startInfo.point
         );
+        if (this.isNavigating || epoch !== this.routeLoadEpoch) return;
 
         if (directions) {
           const distText = formatDistance(directions.distance);
@@ -831,6 +848,7 @@ class LiveNavigationNavigator {
         this.ui.showNavigateToStartButton();
       }
     } catch {
+      if (this.isNavigating || epoch !== this.routeLoadEpoch) return;
       this.ui.updateStartStatus("unknown", "Location unavailable");
       this.ui.showBeginButton();
     }
@@ -846,6 +864,8 @@ class LiveNavigationNavigator {
     }
 
     this.needsStartSeed = true;
+    this.lastProjection = null;
+    const epoch = this.routeLoadEpoch;
     this.gps.resetSmoothing();
     this.ui.setNavToStartLoading(true);
 
@@ -856,6 +876,7 @@ class LiveNavigationNavigator {
           this.state.smartStartPoint
         );
 
+        if (epoch !== this.routeLoadEpoch || this.isNavigating) return;
         if (directions) {
           this.navigateToStartRoute = directions.geometry;
         }
@@ -891,6 +912,7 @@ class LiveNavigationNavigator {
     }
 
     this.needsStartSeed = true;
+    this.lastProjection = null;
     this.gps.resetSmoothing();
 
     if (!LiveNavigationGPS.isAvailable()) {
@@ -899,7 +921,10 @@ class LiveNavigationNavigator {
       this.overviewMode = false;
       this.ui.updateControlStates(this.overviewMode, this.followMode);
       this.ui.hideSetupPanel();
-      this.ui.setNavStatus("Device GPS unavailable. Enable location access to navigate.", true);
+      this.ui.setNavStatus(
+        "Device GPS unavailable. Enable location access to navigate.",
+        true
+      );
       return;
     }
 
@@ -914,31 +939,62 @@ class LiveNavigationNavigator {
   /**
    * End navigation
    */
-  async endNavigation() {
+  async endNavigation(issue = null) {
+    if (!this.isNavigating) return;
+    const areaId = this.selectedAreaId;
+    const epoch = (this.routeLoadEpoch || 0) + 1;
+    this.routeLoadEpoch = epoch;
     this.isNavigating = false;
-    this.gps.stopGeolocation();
-    this.ui.showSetupPanel();
-    this.ui.setNavStatus("Navigation ended.");
+    this.gps.reset();
+    this.lastClosestIndex = 0;
+    this.lastProjection = null;
+    this.state.clearResumeAheadData();
     this.state.transitionTo(NAV_STATES.SETUP);
+    this.map.clearNavigateToStartRoute();
+    this.map.updateProgressLine([]);
+    this.navigateToStartRoute = null;
+    this.ui.resetGuidanceUI();
+    this.ui.updateRouteProgress(0, this.totalDistance, this.routeName);
+    this.ui.setNavStatus(issue || "Navigation ended.", Boolean(issue));
 
-    // Flush pending segment updates
-    await this.coverage.persistDrivenSegments();
-
-    // Reconcile coverage baseline with server to capture all driven segments
-    if (this.selectedAreaId) {
-      try {
-        const coverageData = await LiveNavigationAPI.fetchCoverageArea(
-          this.selectedAreaId
-        );
-        if (coverageData) {
-          this.coverageBaseline = {
-            percentage: coverageData.coverage_percentage || 0,
-          };
-          this.ui.initializeCoverageDisplay(this.coverageBaseline.percentage);
-        }
-      } catch {
-        // Non-critical — baseline will refresh on next route load
+    // Only processed Bouncie history can confirm a drive. Drop the preview
+    // immediately, including the previous GPS fix, even when offline.
+    this.coverage.discardPreview();
+    if (!areaId) return;
+    this.ui.setStartEnabled(false);
+    const current = () =>
+      this.routeLoadEpoch === epoch &&
+      this.selectedAreaId === areaId &&
+      !this.isNavigating;
+    try {
+      const area = await LiveNavigationAPI.fetchCoverageArea(areaId);
+      if (!current()) return;
+      if (
+        this.coverage.areaVersion != null &&
+        area.area_version !== this.coverage.areaVersion
+      ) {
+        this.resetRouteState();
+        this.ui.setSetupStatus("The street network changed. Load a new route.");
+        return;
       }
+      const percentage = area.coverage_percentage;
+      const complete = area.is_complete === true;
+      this.coverageBaseline = { percentage, complete };
+      this.ui.initializeCoverageDisplay(percentage, complete);
+      this.ui.updateSetupSummary(
+        this.totalDistance,
+        Math.max(this.maneuvers.length - 2, 0),
+        percentage,
+        complete
+      );
+      if (this.coverage.coverageRevision !== area.coverage_revision) {
+        await this.coverage.loadSegments(areaId);
+      }
+    } catch {
+      if (current())
+        this.ui.setSetupStatus("Could not refresh confirmed coverage.", true);
+    } finally {
+      if (current()) this.ui.setStartEnabled(this.routeLoaded);
     }
   }
 
@@ -957,6 +1013,7 @@ class LiveNavigationNavigator {
    * Handle GPS position update
    */
   handlePosition(fix) {
+    if (!this.isNavigating) return;
     this.ui.updateSignal(fix.accuracy);
     this.updateNavigation(fix);
   }
@@ -965,28 +1022,14 @@ class LiveNavigationNavigator {
    * Handle geolocation error
    */
   handleGeolocationError(error) {
-    if (error.code === error.PERMISSION_DENIED) {
-      this.ui.setNavStatus(
-        "Location permission denied. Enable location access to navigate.",
-        true
-      );
-      this.isNavigating = false;
-      this.gps.stopGeolocation();
-      this.ui.showSetupPanel();
-      return;
-    }
-
-    this.ui.setNavStatus("Unable to fetch location.", true);
-    this.isNavigating = false;
-    this.gps.stopGeolocation();
-    this.ui.showSetupPanel();
+    return this.endNavigation(error?.message || "Unable to fetch location.");
   }
 
   /**
    * Handle live tracking event (default for when GPS isn't available)
    */
   handleLiveTrackingUpdate(event) {
-    if (!this.isNavigating || this.gps.watchId) {
+    if (!this.isNavigating || this.gps.watchId !== null) {
       return;
     }
 
@@ -1006,7 +1049,7 @@ class LiveNavigationNavigator {
       accuracy: null,
       heading: null,
       speed: null,
-      timestamp: lastCoord.timestamp || Date.now(),
+      timestamp: lastCoord.timestamp ?? Date.now(),
     };
 
     this.updateNavigation(fix);
@@ -1020,11 +1063,16 @@ class LiveNavigationNavigator {
       return;
     }
 
+    const time = fixTime(fix.timestamp ?? Date.now());
+    if (
+      !Number.isFinite(time) ||
+      (this.gps.lastPositionTime !== null && time <= this.gps.lastPositionTime)
+    )
+      return;
     const current = [fix.lon, fix.lat];
     this.map.updatePositionMarker(current);
 
-    // Check segment coverage for gamification
-    this.coverage.checkSegmentCoverage(fix);
+    this.coverage.checkSegmentCoverage({ ...fix, timestamp: time });
 
     // Handle NAVIGATING_TO_START state
     if (this.state.getState() === NAV_STATES.NAVIGATING_TO_START) {
@@ -1050,9 +1098,8 @@ class LiveNavigationNavigator {
       return;
     }
 
-    const shouldSeedStart =
-      this.needsStartSeed && this.state.getState() === NAV_STATES.ACTIVE_NAVIGATION;
-    if (shouldSeedStart) {
+    if (this.state.getState() === NAV_STATES.ARRIVED_AT_START) return;
+    if (this.needsStartSeed) {
       this.lastClosestIndex = 0;
     }
 
@@ -1061,18 +1108,19 @@ class LiveNavigationNavigator {
       return;
     }
 
-    if (shouldSeedStart) {
-      this.gps.lastValidProgress = closest.along;
-      this.gps.progressHistory = [closest.along];
-      this.gps.lastProgressTime = Date.now();
-      this.needsStartSeed = false;
-    }
-
-    // Apply progress smoothing
-    const rawProgress = Math.min(closest.along, this.totalDistance);
-    const smoothedProgress = this.gps.smoothProgress(rawProgress);
-    const remainingDistance = Math.max(this.totalDistance - smoothedProgress, 0);
     const offRoute = closest.distance > this.config.offRouteThresholdMeters;
+    if (!offRoute) {
+      if (this.needsStartSeed) {
+        this.gps.resetSmoothing(closest.along, time);
+        this.needsStartSeed = false;
+      } else {
+        this.gps.smoothProgress(closest.along, time);
+      }
+      this.lastProjection = closest;
+      this.lastClosestIndex = closest.index;
+    }
+    const smoothedProgress = Math.min(this.totalDistance, this.gps.lastValidProgress);
+    const remainingDistance = Math.max(this.totalDistance - smoothedProgress, 0);
 
     // Handle state transitions
     this.state.handleNavigationStateTransitions(
@@ -1080,34 +1128,21 @@ class LiveNavigationNavigator {
       remainingDistance,
       offRoute,
       closest,
-      () => this.offerResumeFromAhead()
+      () => this.offerResumeFromAhead(current)
     );
 
-    // Update progress line
-    const progressCoords = this.routeCoords.slice(0, closest.index + 1);
-    if (closest.point) {
-      progressCoords.push(closest.point);
-    }
-    this.map.updateProgressLine(progressCoords);
+    // A rejected GPS jump must not paint the route ahead of the progress bar.
+    this.map.updateProgressLine(this.progressLine(smoothedProgress));
 
     // Update progress bars
     this.ui.updateRouteProgress(smoothedProgress, this.totalDistance, this.routeName);
-
-    // Update coverage if we have segment data
-    const coverageStats = this.coverage.getCoverageStats();
-    const baselinePercent = this.coverageBaseline.percentage || 0;
-    const liveCoveragePercent = resolveLiveCoveragePercent(
-      baselinePercent,
-      coverageStats
-    );
-    this.ui.updateCoverageProgress(baselinePercent, liveCoveragePercent);
 
     // Update remaining distance
     this.ui.updateRemaining(remainingDistance);
 
     // Calculate heading and speed
     const heading = this.gps.resolveHeading(fix, closest, this.routeCoords);
-    const speedMps = this.gps.resolveSpeed(fix);
+    const speedMps = this.gps.resolveSpeed({ ...fix, timestamp: time });
 
     this.ui.updateEta(remainingDistance, speedMps);
     this.ui.updateSpeed(speedMps);
@@ -1142,6 +1177,25 @@ class LiveNavigationNavigator {
    */
   getNextManeuver(progressDistance) {
     return this.maneuvers.find((m) => m.distanceAlong > progressDistance + 5);
+  }
+
+  progressLine(distance) {
+    let low = 0;
+    let high = this.routeDistances.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (this.routeDistances[middle] <= distance) low = middle + 1;
+      else high = middle;
+    }
+    const line = this.routeCoords.slice(0, low);
+    const start = low - 1;
+    if (low < this.routeCoords.length && distance > this.routeDistances[start]) {
+      const t = (distance - this.routeDistances[start]) / this.segmentLengths[start];
+      const [x, y] = this.routeCoords[start];
+      const [endX, endY] = this.routeCoords[low];
+      line.push([x + t * (endX - x), y + t * (endY - y)]);
+    }
+    return line;
   }
 
   /**
@@ -1179,6 +1233,13 @@ class LiveNavigationNavigator {
       endIndex = Math.min(totalSegments - 1, this.lastClosestIndex + 240);
     }
 
+    // A coverage route often drives the same street in both directions.
+    // For coincident projections, follow the pass nearest the expected
+    // distance along the route instead of jumping back to the first pass.
+    const previous = this.lastProjection;
+    const expected = previous
+      ? previous.along + distanceMeters(previous.point, current)
+      : 0;
     const searchRange = (from, to) => {
       let closest = null;
 
@@ -1189,12 +1250,18 @@ class LiveNavigationNavigator {
           this.routeCoords[i + 1]
         );
 
-        if (!closest || proj.distance < closest.distance) {
+        const along = this.routeDistances[i] + proj.t * this.segmentLengths[i];
+        if (
+          !closest ||
+          proj.distance < closest.distance - 1e-6 ||
+          (Math.abs(proj.distance - closest.distance) <= 1e-6 &&
+            Math.abs(along - expected) < Math.abs(closest.along - expected))
+        ) {
           closest = {
             index: i,
             distance: proj.distance,
             point: proj.point,
-            along: this.routeDistances[i] + proj.t * this.segmentLengths[i],
+            along,
           };
         }
       }
@@ -1207,25 +1274,13 @@ class LiveNavigationNavigator {
       best = searchRange(0, totalSegments - 1);
     }
 
-    if (best) {
-      this.lastClosestIndex = best.index;
-    }
     return best;
   }
 
   /**
    * Offer resume from ahead when significantly off-route
    */
-  async offerResumeFromAhead() {
-    const current = this.gps.lastPosition
-      ? [this.gps.lastPosition.lon, this.gps.lastPosition.lat]
-      : null;
-
-    if (!current) {
-      this.state.transitionTo(NAV_STATES.OFF_ROUTE);
-      return;
-    }
-
+  async offerResumeFromAhead(current) {
     const aheadResult = this.state.findNearestPointAhead(
       current,
       this.routeCoords,
@@ -1237,14 +1292,19 @@ class LiveNavigationNavigator {
       return;
     }
 
+    const epoch = this.routeLoadEpoch;
     const directions = await LiveNavigationAPI.fetchDirectionsToPoint(
       current,
       aheadResult.point
     );
+    if (epoch !== this.routeLoadEpoch || !this.isNavigating) return;
 
     if (directions) {
       this.state.setResumeAheadData({
         index: aheadResult.index,
+        along:
+          this.routeDistances[aheadResult.index] +
+          aheadResult.t * this.segmentLengths[aheadResult.index],
         point: aheadResult.point,
         distance: directions.distance,
         duration: directions.duration,
@@ -1271,8 +1331,9 @@ class LiveNavigationNavigator {
     }
 
     this.lastClosestIndex = resumeData.index;
-    this.gps.lastValidProgress = this.routeDistances[resumeData.index];
-    this.gps.progressHistory = [this.gps.lastValidProgress];
+    this.needsStartSeed = false;
+    this.lastProjection = resumeData;
+    this.gps.resetSmoothing(resumeData.along);
 
     this.state.clearResumeAheadData();
     this.state.transitionTo(NAV_STATES.ACTIVE_NAVIGATION);
@@ -1347,6 +1408,7 @@ class LiveNavigationNavigator {
 
     this.gps.reset();
     this.state.reset();
+    this.coverageBaseline = { percentage: 0, complete: false };
     this.coverage.reset();
 
     this.isNavigating = false;
@@ -1366,6 +1428,9 @@ class LiveNavigationNavigator {
    * Cleanup resources
    */
   destroy() {
+    this.isNavigating = false;
+    this.routeLoadEpoch = (this.routeLoadEpoch || 0) + 1;
+    document.removeEventListener("liveTrackingUpdated", this.onLiveTracking);
     this.cancelGeneration();
     this.gps.reset();
     this.coverage.destroy();

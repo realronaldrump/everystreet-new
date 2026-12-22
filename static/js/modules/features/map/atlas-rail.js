@@ -347,10 +347,25 @@ export default function initAtlasRail({ registerCleanup }) {
     driveTime: document.getElementById("figure-drive-time"),
   };
 
+  // Only mileage is clipped. Times and speeds still describe whole trips.
+  const figureLabels = [
+    [figures.distance, "Area miles", "Miles traveled inside the selected area"],
+    [figures.avgSpeed, "Trip avg mph", "Average speed over the full trips"],
+    [figures.driveTime, "Trip time", "Total duration of the full trips"],
+  ].map(([value, clipped, help]) => {
+    const label = value?.parentElement?.querySelector(".atlas-figure-label");
+    return { label, normal: label?.textContent, clipped, help };
+  });
+
   const syncFigures = (event) => {
     const metrics = event?.detail?.metrics;
     if (!metrics) {
       return;
+    }
+    for (const { label, normal, clipped, help } of figureLabels) {
+      if (!label) continue;
+      label.textContent = metrics.clippedToArea ? clipped : normal;
+      label.title = metrics.clippedToArea ? help : "";
     }
     if (figures.trips) {
       figures.trips.textContent = Number(metrics.totalTrips || 0).toLocaleString();

@@ -12,11 +12,13 @@ const coordinates = [
 ];
 const street = {
   type: "Feature",
+  id: "street",
   geometry: { type: "LineString", coordinates },
   properties: {
     segment_id: "street",
     status: "undriven",
     length_miles: 0.1,
+    section_length_miles: 0.1,
     intervals: [],
   },
 };
@@ -106,6 +108,7 @@ async function preview(features, fixes) {
 
 test("a previously completed street still beats the untraveled parallel", async () => {
   const parallel = structuredClone(street);
+  parallel.id = "parallel";
   parallel.properties.segment_id = "parallel";
   for (const point of parallel.geometry.coordinates) point[1] += 0.00006;
   const fixes = [
@@ -129,10 +132,78 @@ test("ISO timestamps, impossible jumps and the raw 25-foot buffer constrain live
     [39, "2026-09-05T10:00:01Z"],
     [39.0001, "2026-09-05T10:00:15Z"],
   ]) {
-    const stats = await preview([street], [
-      { lon: -107, lat, timestamp: "2026-09-05T10:00:00Z" },
-      { lon: -106.998, lat, timestamp: time },
-    ]);
+    const stats = await preview(
+      [street],
+      [
+        { lon: -107, lat, timestamp: "2026-09-05T10:00:00Z" },
+        { lon: -106.998, lat, timestamp: time },
+      ]
+    );
     assert.equal(stats.sessionIncrease, 0);
   }
+});
+
+test("two gaps on one partially covered street earn their own length once", async (t) => {
+  const pieces = [
+    [0, 0.25, "undriven"],
+    [0.25, 0.75, "driven"],
+    [0.75, 1, "undriven"],
+  ].map(([start, end, status], i) => ({
+    ...street,
+    id: `street:${i}`,
+    geometry: {
+      type: "LineString",
+      coordinates: [start, end].map((fraction) => [-107 + fraction * 0.002, 39]),
+    },
+    properties: {
+      ...street.properties,
+      status,
+      segment_status: "undriven",
+      intervals: [[0.25, 0.75]],
+      section_length_miles: (end - start) * street.properties.length_miles,
+    },
+  }));
+  const updates = [];
+  const coverage = new LiveNavigationCoverage();
+  coverage.setCallbacks({ onMapUpdate: (event) => updates.push(event) });
+  t.mock.method(LiveNavigationAPI, "fetchCoverageSegments", async () => ({
+    features: pieces,
+  }));
+  await coverage.loadSegments("area");
+  assert.equal(updates.at(-1).features.length, 3);
+  assert.ok(Math.abs(coverage.getCoverageStats().totalLength - 160.9344) < 1e-6);
+  assert.equal(coverage.getCoverageStats().percentage, 50);
+  coverage.checkSegmentCoverage({ lon: -107, lat: 39, timestamp: 1000 });
+  coverage.checkSegmentCoverage({ lon: -106.9995, lat: 39, timestamp: 5000 });
+  assert.ok(Math.abs(coverage.getCoverageStats().percentage - 75) < 1e-6);
+  assert.equal(coverage.getCoverageStats().sessionSegments, 0);
+  assert.deepEqual(updates.at(-1).segmentIds, ["street:0"]);
+  coverage.checkSegmentCoverage({ lon: -106.998, lat: 39, timestamp: 15000 });
+  assert.equal(coverage.getCoverageStats().percentage, 100);
+  assert.equal(coverage.getCoverageStats().sessionSegments, 1);
+  assert.deepEqual(updates.at(-1).segmentIds, ["street:2"]);
+  coverage.discardPreview();
+  assert.equal(coverage.getCoverageStats().percentage, 50);
+  assert.equal(coverage.getCoverageStats().sessionSegments, 0);
+  coverage.checkSegmentCoverage({ lon: -107, lat: 39, timestamp: 25000 });
+  assert.equal(coverage.getCoverageStats().sessionIncrease, 0);
+});
+
+test("reset cancels a late coverage response from the old area", async (t) => {
+  let resolveRequest;
+  t.mock.method(
+    LiveNavigationAPI,
+    "fetchCoverageSegments",
+    () =>
+      new Promise((resolve) => {
+        resolveRequest = resolve;
+      })
+  );
+  const preview = new LiveNavigationCoverage();
+  const pending = preview.loadSegments("old");
+  preview.reset();
+  resolveRequest({ features: [street] });
+  await pending;
+  assert.equal(preview.getCoverageStats().totalLength, 0);
+  assert.equal(preview.selectedAreaId, null);
 });

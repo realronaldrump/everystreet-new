@@ -129,7 +129,14 @@ class LiveNavigationMap extends BaseFeatureMap {
       this.map.addSource("coverage-segments", { type: "geojson", data: emptyGeoJSON });
     }
 
-    // Base coverage line: style via feature-state to avoid rebuilding GeoJSON on every update.
+    // Confirmed section status travels with the geometry. Only a new live
+    // completion needs feature-state, even in an area with thousands of roads.
+    const driven = [
+      "case",
+      ["==", ["get", "status"], "driven"],
+      true,
+      ["==", ["feature-state", "driven"], true],
+    ];
     if (!this.map.getLayer("coverage-segments-line")) {
       this.map.addLayer({
         id: "coverage-segments-line",
@@ -139,17 +146,12 @@ class LiveNavigationMap extends BaseFeatureMap {
         paint: {
           "line-color": [
             "case",
-            ["boolean", ["feature-state", "driven"], false],
+            driven,
             getThemeColor("--map-driven"),
             getThemeColor("--map-undriven"),
           ],
           "line-width": 4,
-          "line-opacity": [
-            "case",
-            ["boolean", ["feature-state", "driven"], false],
-            0.4,
-            0.6,
-          ],
+          "line-opacity": ["case", driven, 0.4, 0.6],
         },
       });
     }
@@ -166,7 +168,7 @@ class LiveNavigationMap extends BaseFeatureMap {
           "line-width": 10,
           "line-opacity": [
             "case",
-            ["boolean", ["feature-state", "justDriven"], false],
+            ["==", ["feature-state", "justDriven"], true],
             0.3,
             0,
           ],
@@ -186,7 +188,7 @@ class LiveNavigationMap extends BaseFeatureMap {
           "line-width": 5,
           "line-opacity": [
             "case",
-            ["boolean", ["feature-state", "justDriven"], false],
+            ["==", ["feature-state", "justDriven"], true],
             0.9,
             0,
           ],
@@ -362,12 +364,12 @@ class LiveNavigationMap extends BaseFeatureMap {
     }
   }
 
-  _setCoverageOverlay(features, drivenIds) {
+  _setCoverageOverlay(features) {
     this._coverageFeatureCollection = {
       type: "FeatureCollection",
       features: Array.isArray(features) ? features : [],
     };
-    this._coverageDrivenIds = new Set(Array.isArray(drivenIds) ? drivenIds : []);
+    this._coverageDrivenIds.clear();
 
     // Clear any pending glow timers from a previous run/area.
     for (const timeoutId of this._coverageGlowTimeouts.values()) {
@@ -413,7 +415,7 @@ class LiveNavigationMap extends BaseFeatureMap {
 
   /**
    * Update coverage overlay from LiveNavigationCoverage events.
-   * @param {{type: string, features?: Array, drivenIds?: Array<string>, segmentIds?: Array<string>}} update
+   * @param {{type: string, features?: Array, segmentIds?: Array<string>}} update
    */
   updateCoverageMapLayers(update) {
     if (!update || typeof update !== "object") {
@@ -421,7 +423,7 @@ class LiveNavigationMap extends BaseFeatureMap {
     }
 
     if (update.type === "init") {
-      this._setCoverageOverlay(update.features, update.drivenIds);
+      this._setCoverageOverlay(update.features);
     } else if (update.type === "segments-driven") {
       this._markCoverageSegmentsDriven(update.segmentIds);
     }
@@ -592,6 +594,11 @@ class LiveNavigationMap extends BaseFeatureMap {
    * Cleanup resources
    */
   destroy() {
+    for (const timer of this._coverageGlowTimeouts.values()) clearTimeout(timer);
+    this._coverageGlowTimeouts.clear();
+    this._coverageDrivenIds.clear();
+    this._coverageFeatureCollection = null;
+    this.mapReady = false;
     if (this.themeObserver) {
       this.themeObserver.disconnect();
       this.themeObserver = null;
