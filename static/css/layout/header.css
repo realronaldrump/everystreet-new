@@ -499,6 +499,15 @@
 
 @media (width <= 992px) {
   /* Tablet and smaller — nav labels stay; just tighten the rhythm */
+  .brand-wordmark {
+    /* Compact monogram replaces the wordmark */
+    display: none;
+  }
+
+  .brand-monogram {
+    display: inline;
+  }
+
   .nav-item a {
     padding: 0 var(--space-2);
     letter-spacing: var(--tracking-caps);
@@ -513,15 +522,6 @@
   /* Mobile landscape and smaller */
   .header-container {
     padding: 0 var(--page-gutter-tight);
-  }
-
-  .brand-wordmark {
-    /* Compact monogram replaces the wordmark */
-    display: none;
-  }
-
-  .brand-monogram {
-    display: inline;
   }
 
   .main-nav {
