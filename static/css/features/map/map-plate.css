@@ -246,6 +246,18 @@ button.view-popover-row:focus-visible {
   opacity: 0.5;
 }
 
+/* The scale bar: Mapbox sizes it, the plate sets it in its own ink. */
+.map-plate .mapboxgl-ctrl-scale {
+  height: auto;
+  padding: 0 var(--space-1);
+  border: 1px solid currentcolor;
+  border-top: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  line-height: 1.2;
+}
+
 /* ---- Rail reopen tab ---------------------------------------------- */
 .atlas-rail-reopen {
   position: absolute;

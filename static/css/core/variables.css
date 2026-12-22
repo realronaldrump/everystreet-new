@@ -118,6 +118,16 @@
   --basemap-label-water: #7893a6;
   --basemap-halo: #1c1a16;
 
+  /* The engraved sheet (maps/manual-sheet.js) and the ground your drives
+     have reached (features/map/territory.js). */
+  --basemap-relief-shade: rgb(12 11 9 / 50%);
+  --basemap-relief-light: rgb(56 51 42 / 50%);
+  --basemap-contour: #a8825a;
+  --basemap-sign: #ece2cb;
+  --basemap-sign-ink: #1c1a16;
+  --basemap-territory-rgb: 47 40 28;
+  --basemap-territory-edge: #6b5836;
+
   /* Night edition: warm dark stock and cream ink */
   --surface-deep: #141210;
   --surface-0: #1c1a16;
@@ -440,6 +450,13 @@ html.light-mode body {
   --basemap-label-strong: #302d25;
   --basemap-label-water: #4f6b80;
   --basemap-halo: #f1e8d5;
+  --basemap-relief-shade: rgb(143 127 95 / 20%);
+  --basemap-relief-light: rgb(255 250 240 / 20%);
+  --basemap-contour: #a4714a;
+  --basemap-sign: #fbf6e9;
+  --basemap-sign-ink: #302d25;
+  --basemap-territory-rgb: 251 246 233;
+  --basemap-territory-edge: #c3ad7d;
 
 
 }

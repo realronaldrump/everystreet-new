@@ -57,6 +57,7 @@ import {
   sanitizeLocation,
   toFiniteNumber,
   tripLocalParts,
+  tripWallTime,
 } from "./formatting.js";
 
 export {
@@ -98,6 +99,7 @@ export {
   showNotification,
   toFiniteNumber,
   tripLocalParts,
+  tripWallTime,
 };
 
 // Bundled object for consumers that use `utils.method()` pattern
@@ -153,6 +155,7 @@ const utils = {
   throttle,
   toFiniteNumber,
   tripLocalParts,
+  tripWallTime,
   yieldToBrowser,
 };
 

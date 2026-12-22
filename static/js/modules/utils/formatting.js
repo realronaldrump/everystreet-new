@@ -618,6 +618,56 @@ export function formatTripTime(value, zone, options = {}, locale = "en-US") {
   return clock.date.toLocaleString(locale, formatOptions);
 }
 
+const wallClocks = new Map();
+
+function wallClock(timeZone) {
+  if (!wallClocks.has(timeZone)) {
+    wallClocks.set(
+      timeZone,
+      new Intl.DateTimeFormat("en-US", {
+        timeZone,
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+        hour: "numeric",
+        minute: "numeric",
+        second: "numeric",
+        hourCycle: "h23",
+      })
+    );
+  }
+  return wallClocks.get(timeZone);
+}
+
+/**
+ * A trip timestamp as milliseconds that read as the trip's own clock when
+ * formatted in UTC, so trips from several zones share one calendar.
+ * @param {string|Date|number} value - Trip timestamp
+ * @param {string|null|undefined} zone - The trip's stored `startTimeZone`
+ * @returns {number|null}
+ */
+export function tripWallTime(value, zone) {
+  const clock = toTripClock(value, zone);
+  if (!clock) {
+    return null;
+  }
+  if (clock.timeZone === "UTC") {
+    return clock.date.getTime();
+  }
+  const parts = {};
+  for (const part of wallClock(clock.timeZone).formatToParts(clock.date)) {
+    parts[part.type] = Number(part.value);
+  }
+  return Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second
+  );
+}
+
 /**
  * Calendar date, hour and weekday of a trip timestamp on the trip's own clock.
  * @param {string|Date|number} value - Trip timestamp

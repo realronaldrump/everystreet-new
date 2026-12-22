@@ -1,4 +1,5 @@
 import { heatRuns } from "./trip-heat.js";
+import { territoryCells } from "./trip-territory.js";
 
 const POLYLINE6_SCALE = 1_000_000;
 
@@ -114,24 +115,27 @@ export function packHeat(decoded) {
 
 if (typeof self !== "undefined" && typeof self.postMessage === "function") {
   self.onmessage = (event) => {
-    const { id, trips, heat: wantsHeat } = event.data || {};
+    const { id, trips, recorded } = event.data || {};
     try {
       const decoded = decodeBundle(Array.isArray(trips) ? trips : []);
-      const heat = wantsHeat ? packHeat(decoded) : null;
+      const heat = recorded ? packHeat(decoded) : null;
+      const territory = recorded ? territoryCells(decoded, trips) : null;
       const transfer = [
         decoded.positions.buffer,
         decoded.startIndices.buffer,
         decoded.tripIndices.buffer,
       ];
-      if (heat) {
+      if (recorded) {
         transfer.push(
           heat.paths.buffer,
           heat.starts.buffer,
           heat.ends.buffer,
-          heat.frequencies.buffer
+          heat.frequencies.buffer,
+          territory.points.buffer,
+          territory.trips.buffer
         );
       }
-      self.postMessage({ id, ok: true, decoded, heat }, transfer);
+      self.postMessage({ id, ok: true, decoded, heat, territory }, transfer);
     } catch (error) {
       self.postMessage({
         id,

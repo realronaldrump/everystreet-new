@@ -328,6 +328,15 @@ Satellite
               </div>
             {% endif %}
             <button type="button"
+                    id="view-territory"
+                    class="view-popover-row view-popover-switch"
+                    title="Tint the ground your drives have reached"
+                    aria-pressed="false"
+                    hidden>
+              <span>Your territory</span>
+              <span class="view-switch-mark" aria-hidden="true"></span>
+            </button>
+            <button type="button"
                     id="view-3d-buildings"
                     class="view-popover-row view-popover-switch"
                     aria-pressed="false"
@@ -354,6 +363,43 @@ Satellite
          aria-label="Search results">
     </div>
 
+    <section id="trip-log"
+             class="trip-log"
+             aria-label="Trip log"
+             hidden>
+      <button type="button"
+              class="relief-play"
+              data-log="play"
+              aria-label="Play trips in order">
+        <i class="fas fa-play" aria-hidden="true"></i>
+      </button>
+      <div class="trip-log-chart">
+        <div class="relief-scale">
+          <svg viewBox="0 0 100 100"
+               preserveAspectRatio="none"
+               aria-hidden="true"
+               focusable="false">
+            <path class="relief-scale-area" />
+            <path class="relief-scale-area is-inked" />
+          </svg>
+          <input type="range"
+                 class="relief-range"
+                 data-log="range"
+                 min="0"
+                 max="1"
+                 step="any"
+                 value="1"
+                 aria-label="Show trips up to" />
+        </div>
+        <div class="trip-log-ticks" data-log="ticks" aria-hidden="true">
+        </div>
+      </div>
+      <p class="relief-readout">
+        <strong data-log="reading"></strong>
+        <span data-log="detail"></span>
+      </p>
+    </section>
+
     <div id="live-trip-hud" class="live-trip-hud" aria-hidden="true">
       <span class="live-trip-hud-dot" aria-hidden="true"></span>
       <span class="live-trip-hud-label">Live</span>
@@ -376,7 +422,7 @@ Satellite
       <span class="map-plate-sep">·</span>
       <span class="map-plate-item" id="plate-zoom">Z--</span>
       <span class="map-plate-sep">·</span>
-      <span class="map-plate-item" id="plate-range">--</span>
+      <span class="map-plate-item" id="plate-scale"></span>
     </div>
 
     <div class="mobile-sheet-backdrop">

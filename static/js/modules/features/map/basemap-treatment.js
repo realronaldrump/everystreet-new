@@ -78,9 +78,5 @@ export default function initBasemapTreatment({ registerCleanup }) {
     document.removeEventListener("mapStyleLoaded", handleStyleLoaded)
   );
 
-  if (map.isStyleLoaded?.()) {
-    applyBasemapTreatment(map);
-  } else {
-    map.once?.("style.load", () => applyBasemapTreatment(map));
-  }
+  applyBasemapTreatment(map);
 }

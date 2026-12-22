@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { applyBasemapTreatment } from "../static/js/modules/features/map/basemap-treatment.js";
+import store from "../static/js/modules/core/store.js";
+import initBasemapTreatment, {
+  applyBasemapTreatment,
+} from "../static/js/modules/features/map/basemap-treatment.js";
 
 function createMapMock(name = "Mapbox Light") {
   const paintCalls = [];
@@ -76,4 +79,21 @@ test("the Streets style keeps its sky and satellite is left alone", () => {
   withPaperToken("#efe6d1", () => applyBasemapTreatment(satellite.map));
   assert.deepEqual(satellite.layoutCalls, []);
   assert.deepEqual(satellite.fogCalls, []);
+});
+
+test("the style already on the page is treated at once", () => {
+  const { map, layoutCalls } = createMapMock();
+  const savedMap = store.map;
+
+  withPaperToken("#efe6d1", () => {
+    globalThis.document.addEventListener = () => undefined;
+    store.map = map;
+    try {
+      initBasemapTreatment({ registerCleanup: () => undefined });
+    } finally {
+      store.map = savedMap;
+    }
+  });
+
+  assert.deepEqual(layoutCalls, [["poi-label", "visibility", "none"]]);
 });

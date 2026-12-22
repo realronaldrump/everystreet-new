@@ -61,6 +61,7 @@ export const CONFIG = {
     atlasRailCollapsed: "mapAtlasRailCollapsed",
     map3dBuildingsEnabled: "map3dBuildingsEnabled",
     mapTerrainReliefEnabled: "mapTerrainReliefEnabled",
+    mapTerritoryEnabled: "mapTerritoryEnabled",
     mapTripsWithinCoverageOnly: "mapTripsWithinCoverageOnly",
     tripLayersUseHeatmap: "tripLayersUseHeatmap",
     uiState: "uiState",

@@ -4,11 +4,13 @@
  * The stock styles are grey; the rest of the app is warm paper and ink. When
  * a light or dark style loads, each basemap layer is recoloured by what it
  * draws (land, water, roads, labels) from the --basemap-* tokens, so the map
- * reads like the plates on the home page. Satellite and street styles are
- * left as they are: someone who picks them wants that imagery.
+ * reads like the plates on the home page. maps/manual-sheet.js then engraves
+ * relief, shore lines, and road shields over it. Satellite and street styles
+ * are left as they are: someone who picks them wants that imagery.
  */
 
 import { readMapColor } from "../core/theme-tokens.js";
+import { engraveSheet, isSheetLayer } from "./manual-sheet.js";
 
 const PRINTABLE_STYLE = /\b(light|dark)\b/i;
 const UNPRINTABLE_STYLE = /satellite|streets/i;
@@ -115,12 +117,14 @@ function paintFor(layer, ink) {
  * The layers the published style draws: its background and everything fed
  * by its vector tiles. Layers the app adds (streets, trips, places) come
  * from GeoJSON sources and keep their own inks, even when their ids match
- * a road or outline pattern.
+ * a road or outline pattern. The engraved sheet is inked where it is laid.
  */
 export function basemapLayers(style) {
   const sources = style?.sources || {};
   return (style?.layers || []).filter(
-    (layer) => layer.type === "background" || sources[layer.source]?.type === "vector"
+    (layer) =>
+      layer.type === "background" ||
+      (sources[layer.source]?.type === "vector" && !isSheetLayer(layer.id))
   );
 }
 
@@ -133,7 +137,8 @@ export function printBasemap(map) {
   if (!ink.paper) {
     return false;
   }
-  for (const layer of basemapLayers(style)) {
+  const layers = basemapLayers(style);
+  for (const layer of layers) {
     const paint = paintFor(layer, ink);
     if (!paint) {
       continue;
@@ -149,6 +154,7 @@ export function printBasemap(map) {
       }
     }
   }
+  engraveSheet(map, layers);
   return true;
 }
 

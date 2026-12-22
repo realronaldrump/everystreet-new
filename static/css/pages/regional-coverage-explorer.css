@@ -475,6 +475,7 @@
   position: relative;
   overflow: hidden;
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 0.28rem;
 }

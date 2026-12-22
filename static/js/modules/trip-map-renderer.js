@@ -285,7 +285,7 @@ const tripMapRenderer = {
     }
     this.worker = new Worker(WORKER_URL, { type: "module" });
     this.worker.onmessage = (event) => {
-      const { id, ok, decoded, heat, error } = event.data || {};
+      const { id, ok, decoded, heat, territory, error } = event.data || {};
       const pending = this.pending.get(id);
       if (!pending) {
         return;
@@ -310,18 +310,19 @@ const tripMapRenderer = {
               reference: heat.reference,
             }
           : null,
+        territory: territory || null,
       });
     };
     return this.worker;
   },
 
-  decodeTrips(trips, { heat = false } = {}) {
+  decodeTrips(trips, { recorded = false } = {}) {
     const worker = this.ensureWorker();
     const id = this.nextRequestId++;
     const promise = new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
     });
-    worker.postMessage({ id, trips, heat });
+    worker.postMessage({ id, trips, recorded });
     return promise;
   },
 
@@ -337,9 +338,10 @@ const tripMapRenderer = {
     }
 
     performance.mark?.(`trip-map:${layerName}:decode-start`);
-    // Only recorded trips are drawn as heat; matched trips skip the count.
+    // Only recorded trips are drawn as heat and territory; matched trips
+    // skip the count.
     const decoded = await this.decodeTrips(bundle.trips || [], {
-      heat: layerName === "trips",
+      recorded: layerName === "trips",
     });
     performance.mark?.(`trip-map:${layerName}:decode-end`);
     performance.measure?.(
@@ -357,6 +359,7 @@ const tripMapRenderer = {
       bundle,
       decoded,
       heat: decoded.heat || null,
+      territory: decoded.territory || null,
       pathIndicesByTrip: indexDecodedPathsByTrip(decoded),
       tripById,
       featureCollection: null,
@@ -753,15 +756,9 @@ const tripMapRenderer = {
         }
       }
       const tripId = event?.features?.[0]?.properties?.transactionId;
-      const feature = tripId
-        ? this.getTripFeature(layerName, tripId, { lightweight: false })
-        : null;
-      if (!feature) {
-        return;
+      if (tripId) {
+        this.pickTrip(event, layerName, tripId);
       }
-      event.originalEvent?.stopPropagation?.();
-      store._lastTripMapPickTs = Date.now();
-      tripInteractions.handleTripClick(event, feature, layerName, { closeOnClick: false });
     };
 
     const enter = () => {
@@ -802,6 +799,17 @@ const tripMapRenderer = {
       mousemove: move,
       mouseleave: leave,
     });
+  },
+
+  /** Select the trip under a map click and open its popup. */
+  pickTrip(event, layerName, tripId) {
+    const feature = this.getTripFeature(layerName, tripId, { lightweight: false });
+    if (!feature) {
+      return;
+    }
+    event.originalEvent?.stopPropagation?.();
+    store._lastTripMapPickTs = Date.now();
+    tripInteractions.handleTripClick(event, feature, layerName, { closeOnClick: false });
   },
 
   _showHeatTip(lngLat, text) {

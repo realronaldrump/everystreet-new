@@ -1,6 +1,6 @@
 /**
  * View popover — one quiet button housing the basemap style select
- * and the 3D buildings and terrain switches.
+ * and the territory, 3D buildings and terrain switches.
  * Replaces the old FAB dock.
  */
 
@@ -15,8 +15,15 @@ import {
   getTerrainReliefPreference,
   isTerrainReliefSupported,
   MAP_TERRAIN_RELIEF_SETTING_EVENT,
+  MAP_TERRAIN_RELIEF_APPLIED_EVENT,
   setTerrainReliefPreference,
 } from "./terrain-relief.js";
+import {
+  getTerritoryPreference,
+  isTerritorySupported,
+  MAP_TERRITORY_SETTING_EVENT,
+  setTerritoryPreference,
+} from "./territory.js";
 
 export default function initViewPopover({ registerCleanup }) {
   const toggle = document.getElementById("view-popover-toggle");
@@ -55,7 +62,7 @@ export default function initViewPopover({ registerCleanup }) {
   registerCleanup(() => setOpen(false));
 
   // ---- Scene switches -------------------------------------------------
-  const bindSwitch = ({ button, isSupported, getPreference, setPreference, event }) => {
+  const bindSwitch = ({ button, isSupported, getPreference, setPreference, events }) => {
     if (!button) {
       return;
     }
@@ -76,17 +83,24 @@ export default function initViewPopover({ registerCleanup }) {
       setPreference(!getPreference());
       sync();
     });
-    on(document, event, sync);
-    on(document, "mapStyleLoaded", sync);
+    [...events, "mapStyleLoaded"].forEach((event) => on(document, event, sync));
     sync();
   };
+
+  bindSwitch({
+    button: document.getElementById("view-territory"),
+    isSupported: isTerritorySupported,
+    getPreference: getTerritoryPreference,
+    setPreference: setTerritoryPreference,
+    events: [MAP_TERRITORY_SETTING_EVENT, MAP_TERRAIN_RELIEF_APPLIED_EVENT],
+  });
 
   bindSwitch({
     button: document.getElementById("view-3d-buildings"),
     isSupported: isMapbox3DStyleSupported,
     getPreference: getUserBuildingsPreference,
     setPreference: setMap3dBuildingsPreference,
-    event: MAP_3D_SETTING_EVENT,
+    events: [MAP_3D_SETTING_EVENT],
   });
 
   bindSwitch({
@@ -94,6 +108,6 @@ export default function initViewPopover({ registerCleanup }) {
     isSupported: isTerrainReliefSupported,
     getPreference: getTerrainReliefPreference,
     setPreference: setTerrainReliefPreference,
-    event: MAP_TERRAIN_RELIEF_SETTING_EVENT,
+    events: [MAP_TERRAIN_RELIEF_SETTING_EVENT],
   });
 }

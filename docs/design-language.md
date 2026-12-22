@@ -176,11 +176,31 @@ the back of a manual, with dots leading each name to its figure.
 - `static/js/modules/maps/manual-basemap.js` reprints the Mapbox light and
   dark styles in the `--basemap-*` inks and reprints them on theme change.
   Satellite and street styles are left as published.
+- `static/js/modules/maps/manual-sheet.js` engraves the printed styles as a
+  1960s road sheet on every map in the app: shaded relief and contours, lines
+  that follow a shore, towns in serif, water in italic, and route shields.
+  Its layers are all named `sheet-*`. Shield lettering stays dark on
+  `--basemap-sign` in both editions.
 - Chart.js takes its fonts, inks, tooltip, and square bars from the global
   theme in `core/library-loader.js`, re-applied on `themeChanged`. Page charts
   set layout and series colors only. Categorical series use at most six
   colors in this fixed order: `--cat-cobalt`, `--cat-ochre`, `--cat-steel`,
   `--cat-coral`, `--cat-slate`, `--cat-purple`.
+
+### Your territory and the trip log
+
+- Ground near a recorded trip is tinted in `--basemap-territory-rgb` with a
+  crisp `--basemap-territory-edge` border, never a glow. It lies under the
+  relief and roads so that trips stay the strongest marks on the sheet. It is
+  a View switch, and it steps aside for 3D terrain, which it cannot follow.
+- The trip log is the strip along the foot of the Map: miles driven over the
+  selected dates, on the relief plate's play button and scale. Playing or
+  scrubbing inks trips in the order they were driven and grows the territory
+  with them. A new trip goes down wet, in the heaviest heat ink, and dries in
+  under a second; reduced motion skips the wet ink.
+- At the end of the scale the log is closed and the Map draws its usual heat
+  layers. Trips can be opened at any point of the log. The strip is hidden in
+  the Places and Flow lenses.
 
 ### Coverage share film
 

@@ -9,6 +9,8 @@ import { initMobileMap } from "./mobile-map.js";
 import particleFlow from "./particle-flow.js";
 import initPlateNotation from "./plate-notation.js";
 import initTerrainRelief from "./terrain-relief.js";
+import initTerritory from "./territory.js";
+import initTripLog from "./trip-log.js";
 import initViewPopover from "./view-popover.js";
 
 const mapsWithNavigationControl = new WeakSet();
@@ -240,6 +242,8 @@ export default function initMapPage({ signal, cleanup } = {}) {
   const buildings3d = initBuildings3D({ map: mapInstance });
   registerCleanup(() => buildings3d.destroy?.());
 
+  initTerritory({ registerCleanup });
+  initTripLog({ registerCleanup });
   initAtlasRail({ registerCleanup });
   initPlateNotation({ registerCleanup });
   initViewPopover({ registerCleanup });

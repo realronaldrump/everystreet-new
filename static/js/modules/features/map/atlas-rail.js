@@ -14,7 +14,13 @@ import createCoverageLens from "./lens-coverage.js";
 import createFlowLens from "./lens-flow.js";
 import createPlacesLens from "./lens-places.js";
 import createTripsLens from "./lens-trips.js";
+import {
+  getTerritoryPreference,
+  isTerritorySupported,
+  MAP_TERRITORY_SETTING_EVENT,
+} from "./territory.js";
 import tripMapRenderer from "../../trip-map-renderer.js";
+import { MAP_TERRAIN_RELIEF_APPLIED_EVENT } from "./terrain-relief.js";
 import {
   getTripLayerHeatmapPreference,
   TRIP_LAYER_RENDER_MODE_EVENT,
@@ -37,6 +43,10 @@ const LEGEND_PRESETS = {
     label: "Matched",
     type: "line",
     color: "var(--cat-rose)",
+  },
+  territory: {
+    label: "Your territory",
+    type: "area",
   },
   coverage: [
     {
@@ -187,6 +197,9 @@ export default function initAtlasRail({ registerCleanup }) {
     if (activeLens === "trips" && store.mapLayers?.matchedTrips?.visible) {
       items.push(LEGEND_PRESETS.tripsMatched);
     }
+    if (getTerritoryPreference() && isTerritorySupported(store.map)) {
+      items.push(LEGEND_PRESETS.territory);
+    }
     legendList.replaceChildren(
       ...items.map((item) => {
         if (item.type === "scale") {
@@ -196,7 +209,9 @@ export default function initAtlasRail({ registerCleanup }) {
         li.className = "atlas-legend-item";
         const swatch = document.createElement("span");
         swatch.className = `atlas-legend-swatch atlas-legend-swatch--${item.type}`;
-        swatch.style.setProperty("--legend-color", item.color);
+        if (item.color) {
+          swatch.style.setProperty("--legend-color", item.color);
+        }
         if (item.color2) {
           swatch.style.setProperty("--legend-color-2", item.color2);
         }
@@ -394,6 +409,9 @@ export default function initAtlasRail({ registerCleanup }) {
   on(document, TRIP_LAYER_RENDER_MODE_EVENT, renderLegend);
   on(document, "themeChanged", renderLegend);
   on(document, "es:trip-layer-drawn", renderLegend);
+  on(document, MAP_TERRITORY_SETTING_EVENT, renderLegend);
+  on(document, MAP_TERRAIN_RELIEF_APPLIED_EVENT, renderLegend);
+  on(document, "mapStyleLoaded", renderLegend);
 
   // ---- Boot ---------------------------------------------------------
   const savedLens = utils.getStorage(LENS_STORAGE_KEY);

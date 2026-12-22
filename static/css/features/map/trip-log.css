@@ -1,0 +1,136 @@
+/* ============================================================
+   Trip log: every trip in range on one time scale, along the
+   map's lower edge. The scale is the relief plate's
+   (components/relief.css); this file sets it on the map and lifts
+   the rest of the lower furniture clear of it.
+   ============================================================ */
+
+#map:has(.trip-log:not([hidden])) {
+  --trip-log-height: 5rem;
+  --trip-log-rise: calc(var(--trip-log-height) + var(--space-2));
+}
+
+.trip-log {
+  --at: 1;
+
+  position: absolute;
+  right: calc(var(--space-3) + 38px + var(--space-4));
+  bottom: var(--space-3);
+  left: var(--space-3);
+  z-index: var(--z-dropdown);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 9.5rem;
+  align-items: center;
+  gap: var(--space-4);
+  height: var(--trip-log-height);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--manual-ink);
+  background: var(--manual-paper);
+  box-shadow: 2px 2px 0 var(--manual-rule-faint);
+  color: var(--manual-ink);
+}
+
+.trip-log[hidden] {
+  display: none;
+}
+
+.trip-log .relief-scale {
+  height: 2.5rem;
+  border-bottom-width: 1px;
+}
+
+.trip-log .relief-scale-area {
+  fill: rgb(var(--manual-ink-rgb) / 24%);
+}
+
+.trip-log .relief-scale-area.is-inked {
+  fill: var(--map-heat-1);
+}
+
+.trip-log-ticks {
+  position: relative;
+  height: 1rem;
+  overflow: hidden;
+  font-family: var(--font-family-label);
+  font-size: var(--font-size-xs);
+  line-height: 1rem;
+  color: var(--manual-ink-soft);
+}
+
+.trip-log-ticks span {
+  position: absolute;
+  padding-left: 4px;
+  border-left: 1px solid var(--manual-rule);
+  white-space: nowrap;
+}
+
+.trip-log .relief-readout strong {
+  font-size: var(--font-size-md);
+}
+
+.map-plate {
+  bottom: calc(var(--space-3) + var(--trip-log-rise, 0rem));
+}
+
+.live-trip-hud {
+  bottom: calc(var(--space-4) + var(--trip-log-rise, 0rem));
+}
+
+/* Phones: the log rides on the sheet, and the zoom buttons ride on the log. */
+@media (width <= 768px) {
+  #map:has(.trip-log:not([hidden])) {
+    --trip-log-height: 4.25rem;
+  }
+
+  .trip-log {
+    right: var(--space-2);
+    bottom: calc(var(--map-sheet-visible-height, 96px) + var(--space-2));
+    left: var(--space-2);
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: 1fr auto;
+    gap: 0 var(--space-3);
+    padding: var(--space-1) var(--space-3) var(--space-2) var(--space-2);
+  }
+
+  .trip-log .relief-play {
+    grid-row: 1 / -1;
+  }
+
+  .trip-log .relief-scale {
+    height: 2.25rem;
+  }
+
+  /* The full width goes to the scale; the reading carries the date. */
+  .trip-log-ticks {
+    display: none;
+  }
+
+  .trip-log .relief-readout {
+    display: flex;
+    grid-row: 2;
+    grid-column: 2;
+    justify-content: space-between;
+    font-size: var(--font-size-xs);
+  }
+
+  .trip-log .relief-readout strong {
+    font-size: inherit;
+  }
+
+  .live-trip-hud {
+    bottom: calc(
+      var(--map-sheet-visible-height, 96px) +
+      var(--space-3) +
+      var(--trip-log-rise, 0rem)
+    );
+  }
+
+  body[data-route="/map"] .mapboxgl-map .mapboxgl-ctrl-bottom-right {
+    bottom: calc(
+      var(--map-sheet-visible-height, 0px) +
+      env(safe-area-inset-bottom, 0px) +
+      var(--space-3) +
+      var(--trip-log-rise, 0rem)
+    );
+  }
+}

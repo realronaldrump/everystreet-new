@@ -791,6 +791,12 @@
   );
 }
 
+.atlas-legend-swatch--area {
+  height: 10px;
+  border: 1px solid var(--basemap-territory-edge);
+  background: rgb(var(--basemap-territory-rgb));
+}
+
 .atlas-legend-swatch--dot {
   width: 8px;
   height: 8px;
