@@ -11,15 +11,16 @@ class HangingProcess:
     def __init__(self) -> None:
         self.killed = False
         self.returncode = None
+        self.exited = asyncio.Event()
 
     async def communicate(self) -> tuple[bytes, bytes]:
-        if not self.killed:
-            await asyncio.sleep(60)
+        await self.exited.wait()
         return b"", b""
 
     def kill(self) -> None:
         self.killed = True
         self.returncode = -9
+        self.exited.set()
 
 
 @pytest.mark.asyncio
