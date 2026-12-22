@@ -1578,20 +1578,6 @@ class CityVisitedCache(Document):
     model_config = ConfigDict(extra="allow")
 
 
-class StateBoundaryCache(Document):
-    """Cached state/territory feature collection for map rendering."""
-
-    id: str = Field(default="states_boundaries", alias="_id")
-    source: str | None = None
-    feature_collection: dict[str, Any] = Field(default_factory=dict)
-    updated_at: datetime | None = None
-
-    class Settings:
-        name = "state_boundary_cache"
-
-    model_config = ConfigDict(extra="allow")
-
-
 class CountyTopology(Document):
     """County TopoJSON topology data document."""
 
@@ -1632,7 +1618,6 @@ ALL_DOCUMENT_MODELS = [
     CountyVisitedCache,
     CityBoundary,
     CityVisitedCache,
-    StateBoundaryCache,
     CountyTopology,
     # Coverage system models
     CoverageArea,

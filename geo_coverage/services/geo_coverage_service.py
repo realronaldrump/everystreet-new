@@ -35,7 +35,6 @@ from db.models import (
     CityVisitedCache,
     CountyVisitedCache,
     Job,
-    StateBoundaryCache,
     Trip,
 )
 
@@ -439,45 +438,6 @@ async def _get_county_topology_payload() -> dict[str, Any]:
         msg = "County topology could not be loaded from database"
         raise RuntimeError(msg)
     return document
-
-
-async def _get_state_feature_collection() -> dict[str, Any]:
-    cache = await StateBoundaryCache.get("states_boundaries")
-    if cache and cache.feature_collection:
-        return cache.feature_collection
-
-    topology_document = await _get_county_topology_payload()
-    topology = topology_document["topology"]
-    states_geojson = topojson_to_geojson(topology, "states")
-
-    features = []
-    for feature in states_geojson:
-        state_fips = str(feature.get("id", "")).zfill(2)
-        props = dict(feature.get("properties") or {})
-        props["stateFips"] = state_fips
-        props.setdefault("name", props.get("state") or "Unknown")
-        features.append(
-            {
-                "type": "Feature",
-                "id": state_fips,
-                "properties": props,
-                "geometry": feature.get("geometry"),
-            }
-        )
-
-    feature_collection = {
-        "type": "FeatureCollection",
-        "features": features,
-    }
-
-    new_doc = StateBoundaryCache(
-        feature_collection=feature_collection,
-        source="county_topology.states",
-        updated_at=datetime.now(UTC),
-    )
-    await new_doc.save()
-
-    return feature_collection
 
 
 def _build_query_index(geometries: list[Any]) -> dict[int, int]:
@@ -1182,7 +1142,7 @@ async def get_summary() -> dict[str, Any]:
 
 
 async def get_topology(
-    level: Literal["county", "state", "city"],
+    level: Literal["county", "city"],
     state_fips: str | None = None,
 ) -> dict[str, Any]:
     if level == "county":
@@ -1194,14 +1154,6 @@ async def get_topology(
             "source": document.get("source"),
             "updatedAt": document.get("updated_at"),
             "topology": document.get("topology"),
-        }
-
-    if level == "state":
-        feature_collection = await _get_state_feature_collection()
-        return {
-            "success": True,
-            "level": "state",
-            "featureCollection": feature_collection,
         }
 
     if level == "city":
@@ -1650,7 +1602,7 @@ class GeoCoverageService:
 
     @staticmethod
     async def get_topology(
-        level: Literal["county", "state", "city"],
+        level: Literal["county", "city"],
         state_fips: str | None = None,
     ) -> dict[str, Any]:
         return await get_topology(level, state_fips)

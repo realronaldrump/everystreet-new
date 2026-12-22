@@ -1,4 +1,4 @@
-"""Seed city and state boundary data for unified geo coverage."""
+"""Seed city boundary data for unified geo coverage."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
 
 from core.spatial import validate_and_fix_geometry  # noqa: E402
 from db.manager import db_manager  # noqa: E402
-from db.models import CityBoundary, StateBoundaryCache  # noqa: E402
+from db.models import CityBoundary  # noqa: E402
 
 logger = logging.getLogger("seed_geo_coverage_boundaries")
 
@@ -79,57 +79,6 @@ def _to_wgs84(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     if gdf.crs.to_epsg() == 4326:
         return gdf
     return gdf.to_crs(epsg=4326)
-
-
-async def _upsert_state_boundaries(
-    *,
-    states_gdf: gpd.GeoDataFrame,
-    source: str,
-    simplify_tolerance: float,
-) -> None:
-    features = []
-
-    for _, row in states_gdf.iterrows():
-        geom = validate_and_fix_geometry(row.geometry)
-        if geom is None:
-            continue
-
-        if simplify_tolerance > 0:
-            simplified = geom.simplify(simplify_tolerance, preserve_topology=True)
-            normalized = validate_and_fix_geometry(simplified)
-            geom = normalized or geom
-
-        state_fips = str(row.get("STATEFP") or "").zfill(2)
-        state_name = str(row.get("NAME") or "Unknown")
-        state_abbr = str(row.get("STUSPS") or "")
-
-        features.append(
-            {
-                "type": "Feature",
-                "id": state_fips,
-                "properties": {
-                    "stateFips": state_fips,
-                    "name": state_name,
-                    "abbr": state_abbr,
-                },
-                "geometry": mapping(geom),
-            }
-        )
-
-    cache = await StateBoundaryCache.get("states_boundaries")
-    if cache:
-        cache.source = source
-        cache.feature_collection = {"type": "FeatureCollection", "features": features}
-        cache.updated_at = datetime.now(UTC)
-        await cache.save()
-    else:
-        await StateBoundaryCache(
-            source=source,
-            feature_collection={"type": "FeatureCollection", "features": features},
-            updated_at=datetime.now(UTC),
-        ).insert()
-
-    logger.info("Upserted state boundary cache with %d features", len(features))
 
 
 async def _upsert_city_boundaries(
@@ -338,12 +287,6 @@ async def seed_boundaries(
         str(row["STATEFP"]).zfill(2): str(row["STUSPS"])
         for _, row in states_gdf.iterrows()
     }
-
-    await _upsert_state_boundaries(
-        states_gdf=states_gdf,
-        source=states_url,
-        simplify_tolerance=simplify_tolerance,
-    )
 
     counts = await _upsert_city_boundaries(
         places_gdf=places_gdf,

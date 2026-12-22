@@ -348,6 +348,10 @@ const AppController = {
 
       // Only initialize map if we're on the map page
       if (isMapPage) {
+        // Keep initial map load scoped to the current day unless URL params override it.
+        this._applyDefaultDateRange();
+        dataManager.preloadTrips();
+
         // Initialize map
         const mapOk = await mapManager.initialize();
         if (!mapOk) {
@@ -361,11 +365,8 @@ const AppController = {
           mapManager.refreshTripStyles();
         });
 
-        // Keep initial map load scoped to the current day unless URL params override it.
-        this._applyDefaultDateRange();
-
         // Initialize supporting modules
-        await initializeLocationDropdown();
+        const locationsReady = initializeLocationDropdown();
         initializeLiveTracker();
         searchManager.initialize();
 
@@ -382,7 +383,7 @@ const AppController = {
 
         // Load initial data
         mapLoading?.update("Loading map data...");
-        await this._loadInitialData();
+        await Promise.all([this._loadInitialData(), locationsReady]);
 
         // Apply initial UI state
         this._applyPostInitialization();

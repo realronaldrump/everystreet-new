@@ -42,9 +42,6 @@ let countyData = null;
 /** @type {Object|null} GeoJSON states data from county topology */
 let statesData = null;
 
-/** @type {Object|null} State boundary feature collection for state mode */
-let stateFeatureCollection = null;
-
 /** @type {Object.<string, Object>} Cached city feature collections keyed by state FIPS */
 let cityFeatureCollections = {};
 
@@ -200,14 +197,6 @@ export function setStatesData(data) {
   statesData = data;
 }
 
-export function getStateFeatureCollection() {
-  return stateFeatureCollection;
-}
-
-export function setStateFeatureCollection(collection) {
-  stateFeatureCollection = collection;
-}
-
 export function getCityFeatureCollection(stateFips) {
   return cityFeatureCollections[stateFips] || null;
 }
@@ -279,7 +268,6 @@ export function resetState() {
   cityStopsByState = {};
   countyData = null;
   statesData = null;
-  stateFeatureCollection = null;
   cityFeatureCollections = {};
   stateBounds = {};
   isRecalculating = false;

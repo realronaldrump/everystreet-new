@@ -9,6 +9,7 @@ import {
   buildCountyBorderWidthExpression,
   buildCountyFillColorExpression,
   buildCountyFillOpacityExpression,
+  renderLevelLayers,
   updateStopLayerVisibility,
 } from "../static/js/modules/regional-coverage-explorer/map-layers.js";
 import * as RegionalCoverageExplorerState from "../static/js/modules/regional-coverage-explorer/state.js";
@@ -188,4 +189,25 @@ test("applyCityVisitFeatureState marks driven/stopped city IDs", () => {
     4807000: { visited: true, stopped: true },
     4811000: { stopped: true },
   });
+});
+
+test("the states view draws the state shapes from the county file", () => {
+  const sources = {};
+  const layers = [];
+  RegionalCoverageExplorerState.setMap({
+    getLayer: () => null,
+    getSource: () => null,
+    addSource: (id, source) => {
+      sources[id] = source;
+    },
+    addLayer: (layer) => layers.push(layer.id),
+  });
+  const statesData = { type: "FeatureCollection", features: [] };
+  RegionalCoverageExplorerState.setStatesData(statesData);
+
+  renderLevelLayers("state");
+
+  assert.equal(sources.states.data, statesData);
+  assert.equal(sources.states.promoteId, "stateFips");
+  assert.ok(layers.includes("states-fill"));
 });

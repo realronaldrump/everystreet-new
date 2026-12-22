@@ -456,13 +456,11 @@ function applySummary(summary) {
 
 async function loadBaseData(signal) {
   updateLoadingText("Loading coverage summary...");
-  const [summary, countyTopologyPayload, countyVisitsPayload, stateTopologyPayload] =
-    await Promise.all([
-      RegionalCoverageExplorerAPI.fetchSummary({ signal }),
-      RegionalCoverageExplorerAPI.fetchCountyTopology({ signal }),
-      RegionalCoverageExplorerAPI.fetchVisitedCounties({ signal }),
-      RegionalCoverageExplorerAPI.fetchStateTopology({ signal }),
-    ]);
+  const [summary, countyTopologyPayload, countyVisitsPayload] = await Promise.all([
+    RegionalCoverageExplorerAPI.fetchSummary({ signal }),
+    RegionalCoverageExplorerAPI.fetchCountyTopology({ signal }),
+    RegionalCoverageExplorerAPI.fetchVisitedCounties({ signal }),
+  ]);
 
   if (signal?.aborted || pageSignal?.aborted) {
     return;
@@ -476,6 +474,9 @@ async function loadBaseData(signal) {
     countyTopologyPayload,
     countyTopologyPayload.objects.states
   );
+  statesData.features.forEach((feature) => {
+    feature.properties.stateFips = feature.id;
+  });
   const { stateBounds } = buildCountyIndexes(countyData.features);
 
   RegionalCoverageExplorerState.setCountyData(countyData);
@@ -484,10 +485,6 @@ async function loadBaseData(signal) {
 
   RegionalCoverageExplorerState.setCountyVisits(countyVisitsPayload.visits || {});
   RegionalCoverageExplorerState.setCountyStops(countyVisitsPayload.stopped || {});
-
-  RegionalCoverageExplorerState.setStateFeatureCollection(
-    stateTopologyPayload.featureCollection || null
-  );
 
   applySummary(summary);
 }
@@ -760,7 +757,7 @@ function renderStateMode() {
   }
 
   renderLevelLayers("state", {
-    stateFeatureCollection: RegionalCoverageExplorerState.getStateFeatureCollection(),
+    statesData: RegionalCoverageExplorerState.getStatesData(),
   });
   applyStateVisitFeatureState(map, RegionalCoverageExplorerState.getStateRollups());
   setSelectionHighlight(RegionalCoverageExplorerState.getSelectedStateFips(), "state");
@@ -852,9 +849,12 @@ async function renderActiveLevel() {
 
 async function loadAndRenderCoverage(map, { recovery = false } = {}) {
   const requestSignal = beginRequestCycle();
+  const mapLoaded = new Promise((resolve) => {
+    map.once("load", resolve);
+  });
   try {
     updateLoadingText("Loading boundaries and stats...");
-    await loadBaseData(requestSignal);
+    await Promise.all([loadBaseData(requestSignal), mapLoaded]);
     if (
       requestSignal.aborted ||
       pageSignal?.aborted ||
@@ -954,9 +954,7 @@ function bindMapLifecycle(map, { recovery = false } = {}) {
     void renderActiveLevel();
   });
 
-  map.on("load", () => {
-    void loadAndRenderCoverage(map, { recovery });
-  });
+  void loadAndRenderCoverage(map, { recovery });
 }
 
 function setupLevelControls(signal) {

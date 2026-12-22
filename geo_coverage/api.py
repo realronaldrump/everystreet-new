@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Query
+from fastapi import APIRouter, BackgroundTasks, Query, Response
 
 from core.api import api_route
 from geo_coverage.services.geo_coverage_service import GeoCoverageService
@@ -22,11 +22,15 @@ async def get_geo_coverage_summary() -> dict[str, Any]:
 @router.get("/topology", response_model=dict[str, Any])
 @api_route(logger)
 async def get_geo_coverage_topology(
-    level: Literal["county", "state", "city"] = Query(default="county"),
+    response: Response,
+    level: Literal["county", "city"] = Query(default="county"),
     stateFips: str | None = None,
 ) -> dict[str, Any]:
     """Return topology/feature data for the requested level."""
-    return await GeoCoverageService.get_topology(level=level, state_fips=stateFips)
+    topology = await GeoCoverageService.get_topology(level=level, state_fips=stateFips)
+    # Census boundaries only change when they are reseeded.
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return topology
 
 
 @router.get("/visits", response_model=dict[str, Any])

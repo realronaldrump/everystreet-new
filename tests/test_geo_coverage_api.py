@@ -104,3 +104,15 @@ def test_geo_coverage_recalculate_starts_full_rebuild() -> None:
     assert mock_recalculate.await_count == 1
     assert len(mock_recalculate.await_args.args) == 1
     assert mock_recalculate.await_args.kwargs == {}
+
+
+def test_geo_coverage_topology_is_cached_by_the_browser() -> None:
+    with patch(
+        "geo_coverage.api.GeoCoverageService.get_topology",
+        new=AsyncMock(return_value={"success": True, "topology": {}}),
+    ):
+        client = TestClient(_create_app())
+        response = client.get("/api/geo-coverage/topology", params={"level": "county"})
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, max-age=86400"

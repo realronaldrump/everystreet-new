@@ -78,16 +78,6 @@ export function fetchSummary(options = {}) {
 }
 
 /**
- * Fetch state topology for state mode.
- * @param {{signal?: AbortSignal}} [options]
- */
-export function fetchStateTopology(options = {}) {
-  const { signal } = options;
-  const path = withQuery("/api/geo-coverage/topology", { level: "state" });
-  return apiClient.get(path, { signal });
-}
-
-/**
  * Fetch city topology for selected state.
  * @param {string} stateFips
  * @param {{signal?: AbortSignal}} [options]

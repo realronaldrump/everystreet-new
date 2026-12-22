@@ -28,6 +28,8 @@ import { DateUtils, isAbortError, utils } from "./utils.js";
 // ============================================================
 
 const dataManager = {
+  _earlyTripBundle: null,
+
   _readCoverageTripClipPreference() {
     const key = CONFIG.STORAGE_KEYS.mapTripsWithinCoverageOnly;
     const stored = utils.getStorage(key, null);
@@ -59,6 +61,50 @@ const dataManager = {
     };
   },
 
+  _tripBundleUrl() {
+    const { start, end } = DateUtils.getCachedDateRange();
+    const params = new URLSearchParams({
+      start_date: start,
+      end_date: end,
+      mode: "display",
+    });
+    const coverageClip = this.getCoverageTripClipState();
+    if (coverageClip.enabled && coverageClip.areaId) {
+      params.set("coverage_area_id", coverageClip.areaId);
+      params.set("clip_to_coverage", "true");
+    }
+    return `${CONFIG.API.tripMapBundle}?${params}`;
+  },
+
+  async _requestTripBundle(url) {
+    performance.mark?.("trip-map:trips:fetch-start");
+    const bundle = await utils.fetchWithRetry(
+      url,
+      {},
+      CONFIG.API.retryAttempts,
+      CONFIG.API.cacheTime,
+      "fetchTrips"
+    );
+    performance.mark?.("trip-map:trips:fetch-end");
+    performance.measure?.(
+      "trip-map:trips:fetch",
+      "trip-map:trips:fetch-start",
+      "trip-map:trips:fetch-end"
+    );
+    return bundle;
+  },
+
+  /**
+   * Request the trips while the map itself is still loading. The next
+   * fetchTrips() for the same trips draws this response.
+   */
+  preloadTrips() {
+    const url = this._tripBundleUrl();
+    const request = this._requestTripBundle(url);
+    request.catch(() => {}); // fetchTrips() reports the failure.
+    this._earlyTripBundle = { url, request };
+  },
+
   /**
    * Fetch trips data and update the trips layer
    * @returns {Promise<Object|null>} GeoJSON FeatureCollection or null
@@ -74,33 +120,15 @@ const dataManager = {
     });
 
     try {
-      const { start, end } = DateUtils.getCachedDateRange();
-      const params = new URLSearchParams({
-        start_date: start,
-        end_date: end,
-        mode: "display",
-      });
-      const coverageClip = this.getCoverageTripClipState();
-      if (coverageClip.enabled && coverageClip.areaId) {
-        params.set("coverage_area_id", coverageClip.areaId);
-        params.set("clip_to_coverage", "true");
-      }
+      const url = this._tripBundleUrl();
+      const clipped = this.getCoverageTripClipState().enabled;
       loadingManager.updateMessage("Gathering recorded routes…");
 
-      performance.mark?.("trip-map:trips:fetch-start");
-      const bundle = await utils.fetchWithRetry(
-        `${CONFIG.API.tripMapBundle}?${params}`,
-        {},
-        CONFIG.API.retryAttempts,
-        CONFIG.API.cacheTime,
-        "fetchTrips"
-      );
-      performance.mark?.("trip-map:trips:fetch-end");
-      performance.measure?.(
-        "trip-map:trips:fetch",
-        "trip-map:trips:fetch-start",
-        "trip-map:trips:fetch-end"
-      );
+      const early = this._earlyTripBundle;
+      this._earlyTripBundle = null;
+      const bundle = await (early?.url === url
+        ? early.request
+        : this._requestTripBundle(url));
 
       if (!this._coerceTripMapBundle(bundle)) {
         console.error("Trip bundle validation failed:", bundle);
@@ -123,7 +151,7 @@ const dataManager = {
         })
       );
 
-      this._updateMetricsFromTripBundle(bundle, coverageClip.enabled);
+      this._updateMetricsFromTripBundle(bundle, clipped);
       return bundle;
     } catch (error) {
       if (isAbortError(error)) {

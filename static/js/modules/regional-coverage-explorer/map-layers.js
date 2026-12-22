@@ -346,11 +346,11 @@ function addCountyLayers({ map, countyData, statesData, showStoppedCounties }) {
   });
 }
 
-function addStateLayers({ map, stateFeatureCollection }) {
+function addStateLayers({ map, statesData }) {
   const COLORS = mapColors();
   map.addSource(STATES_SOURCE_ID, {
     type: "geojson",
-    data: stateFeatureCollection,
+    data: statesData,
     promoteId: "stateFips",
   });
 
@@ -482,7 +482,7 @@ function clearCoverageLayers(map = RegionalCoverageExplorerState.getMap()) {
 /**
  * Render map layers for the active level.
  * @param {'county'|'state'|'city'} level
- * @param {{countyData?: Object, statesData?: Object, stateFeatureCollection?: Object, cityFeatureCollection?: Object, showStoppedCounties?: boolean, showStoppedCities?: boolean}} options
+ * @param {{countyData?: Object, statesData?: Object, cityFeatureCollection?: Object, showStoppedCounties?: boolean, showStoppedCities?: boolean}} options
  */
 export function renderLevelLayers(level, options = {}) {
   const map = RegionalCoverageExplorerState.getMap();
@@ -512,13 +512,12 @@ export function renderLevelLayers(level, options = {}) {
   }
 
   if (level === "state") {
-    const stateFeatureCollection =
-      options.stateFeatureCollection ||
-      RegionalCoverageExplorerState.getStateFeatureCollection();
-    if (!stateFeatureCollection) {
+    const statesData =
+      options.statesData || RegionalCoverageExplorerState.getStatesData();
+    if (!statesData) {
       return;
     }
-    addStateLayers({ map, stateFeatureCollection });
+    addStateLayers({ map, statesData });
     return;
   }
 
