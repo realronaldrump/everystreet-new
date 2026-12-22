@@ -14,8 +14,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@cached("movement_insights", ttl_seconds=300)
-async def _movement_insights_cached(query: dict):
+# The data version changes with the trips, so a kept map is never out of date.
+@cached("movement_insights", ttl_seconds=86400)
+async def _movement_insights_cached(query: dict, _data_version: list):
     return await MobilityInsightsService.get_mobility_insights(query)
 
 
@@ -26,7 +27,9 @@ async def get_movement_insights(request: Request):
     )
     if request.query_params.get("refresh") == "true":
         return await MobilityInsightsService.get_mobility_insights(query)
-    return await _movement_insights_cached(query)
+    return await _movement_insights_cached(
+        query, await MobilityInsightsService.data_version(query)
+    )
 
 
 @cached("driving_insights", ttl_seconds=300)

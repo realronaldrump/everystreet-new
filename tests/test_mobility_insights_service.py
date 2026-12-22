@@ -825,3 +825,21 @@ async def test_city_display_name_is_not_a_street(mobility_db):
         geocoder=geocoder,
     )
     assert street is None
+
+
+@pytest.mark.asyncio
+async def test_data_version_follows_trips_and_their_profiles(mobility_db) -> None:
+    del mobility_db
+    version = MobilityInsightsService.data_version
+    trip = await _insert_bouncie_trip("version-1")
+    await MobilityInsightsService.sync_trip(trip)
+    first = await version({})
+    assert await version({}) == first
+
+    await MobilityInsightsService.sync_trip(trip)
+    reprofiled = await version({})
+    assert reprofiled != first
+
+    trip.invalid = True
+    await trip.save()
+    assert await version({}) != reprofiled

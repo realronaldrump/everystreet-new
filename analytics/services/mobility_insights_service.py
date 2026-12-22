@@ -32,10 +32,9 @@ logger = logging.getLogger(__name__)
 H3_RESOLUTION = 11
 H3_SAMPLE_SPACING_M = 30.0
 MAX_SYNC_TRIPS_PER_REQUEST = 250
-MAX_HEX_CELLS = 800
 MAX_SEGMENTS = 300
 MAX_STREETS = 25
-MAX_HEX_STREET_LOOKUPS = 160
+MAX_NAMED_CELLS = 160
 MAX_SEGMENT_LABEL_LOOKUPS = 20
 MAX_PATH_TRIPS_FOR_RENDER = 1200
 MAX_PATHS_PER_STREET = 220
@@ -634,48 +633,31 @@ class MobilityInsightsService:
         return names
 
     @classmethod
-    async def _build_top_streets(
+    def _build_top_streets(
         cls,
-        profile_query: dict[str, Any],
-        street_names_by_cell: dict[str, str],
+        cells: list[dict[str, Any]],
+        street_names_by_cell: dict[str, str | None],
     ) -> list[dict[str, Any]]:
         """Rank streets by distinct trips across their named cells."""
-        rows = await aggregate_to_list(
-            TripMobilityProfile,
-            [
-                {"$match": profile_query},
-                {"$unwind": "$cell_counts"},
-                {"$match": {"cell_counts.h3": {"$in": list(street_names_by_cell)}}},
-                {
-                    "$project": {
-                        "_id": 0,
-                        "trip_id": 1,
-                        "h3": "$cell_counts.h3",
-                        "traversals": "$cell_counts.traversals",
-                        "distance_miles": "$cell_counts.distance_miles",
-                    },
-                },
-            ],
-        )
-
         grouped: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            cell_id = row["h3"]
-            street_name = street_names_by_cell[cell_id]
+        for cell in cells:
+            street_name = street_names_by_cell.get(cell["_id"])
+            if not street_name:
+                continue
             bucket = grouped.setdefault(
                 _normalize_street_key(street_name),
                 {
                     "street_name": street_name,
                     "trip_ids": set(),
-                    "cell_ids": set(),
+                    "cells": 0,
                     "traversals": 0,
                     "distance_miles": 0.0,
                 },
             )
-            bucket["trip_ids"].add(row["trip_id"])
-            bucket["cell_ids"].add(cell_id)
-            bucket["traversals"] += int(row.get("traversals") or 0)
-            bucket["distance_miles"] += float(row.get("distance_miles") or 0.0)
+            bucket["trip_ids"].update(cell["trip_ids"])
+            bucket["cells"] += 1
+            bucket["traversals"] += int(cell["traversals"])
+            bucket["distance_miles"] += float(cell["distance_miles"])
 
         return sorted(
             (
@@ -686,7 +668,7 @@ class MobilityInsightsService:
                     "traversals": bucket["traversals"],
                     "times_driven": len(bucket["trip_ids"]),
                     "distance_miles": round(bucket["distance_miles"], 2),
-                    "cells": len(bucket["cell_ids"]),
+                    "cells": bucket["cells"],
                 }
                 for street_key, bucket in grouped.items()
             ),
@@ -719,8 +701,10 @@ class MobilityInsightsService:
                 cells = [
                     h3.latlng_to_cell(lat, lon, H3_RESOLUTION) for lon, lat in sampled
                 ]
+                if not sampled:
+                    continue
                 # Six decimals is about 10 cm, far finer than the map draws.
-                points = [[round(lon, 6), round(lat, 6)] for lon, lat in sampled]
+                points = np.round(sampled, 6).tolist()
 
                 for idx in range(1, len(points)):
                     prev_cell, curr_cell = cells[idx - 1], cells[idx]
@@ -754,7 +738,7 @@ class MobilityInsightsService:
         cls,
         top_streets: list[dict[str, Any]],
         top_segments: list[dict[str, Any]],
-        seed_hex_cells: list[dict[str, Any]],
+        cells: list[dict[str, Any]],
     ) -> dict[str, float] | None:
         weighted_lon = 0.0
         weighted_lat = 0.0
@@ -785,7 +769,7 @@ class MobilityInsightsService:
                 "lat": round(weighted_lat / total_weight, 6),
                 "zoom": 11.5,
             }
-        return cls._build_map_center(seed_hex_cells)
+        return cls._build_map_center(cells)
 
     @classmethod
     def _collect_duplicate_values(cls, values: list[str]) -> list[str]:
@@ -821,16 +805,16 @@ class MobilityInsightsService:
     @classmethod
     def _build_map_center(
         cls,
-        hex_cells: list[dict[str, Any]],
+        cells: list[dict[str, Any]],
     ) -> dict[str, float] | None:
-        if not hex_cells:
+        if not cells:
             return None
         weighted_lon = 0.0
         weighted_lat = 0.0
         total_weight = 0.0
-        for cell in hex_cells:
+        for cell in cells:
             try:
-                lat, lon = h3.cell_to_latlng(str(cell.get("hex")))
+                lat, lon = h3.cell_to_latlng(cell["_id"])
             except Exception:
                 continue
             weight = max(1.0, float(cell.get("traversals") or 0.0))
@@ -845,6 +829,34 @@ class MobilityInsightsService:
             "zoom": 11.0,
         }
 
+    @staticmethod
+    async def _mapped_trip_ids(query: dict[str, Any]) -> list[PydanticObjectId]:
+        """Ids of the road-matched trips in range, newest first."""
+        trip_query = _combine_query(
+            enforce_bouncie_source(query),
+            {"invalid": {"$ne": True}},
+            {"inactive": {"$ne": True}},
+            {"matchedGps": {"$ne": None}},
+        )
+        rows = await aggregate_to_list(
+            Trip,
+            [
+                {"$match": trip_query},
+                {"$project": {"startTime": 1}},
+                {"$sort": {"startTime": -1}},
+            ],
+        )
+        return [row["_id"] for row in rows]
+
+    @classmethod
+    async def data_version(cls, query: dict[str, Any]) -> list[Any]:
+        """Everything a result depends on: the trips in range and their profiles."""
+        trip_ids, newest = await asyncio.gather(
+            cls._mapped_trip_ids(query),
+            TripMobilityProfile.find_all().sort("-updated_at").limit(1).to_list(),
+        )
+        return [trip_ids, *(profile.updated_at for profile in newest)]
+
     @classmethod
     async def get_mobility_insights(
         cls,
@@ -856,42 +868,25 @@ class MobilityInsightsService:
         Read profiles produced by historical ingestion. Page reads do not
         rebuild trip profiles; pending analysis is reported explicitly.
         """
-        query = enforce_bouncie_source(query)
-        trip_query = _combine_query(
-            query,
-            {"invalid": {"$ne": True}},
-            {"inactive": {"$ne": True}},
-            {"matchedGps": {"$ne": None}},
-        )
-
-        trip_ids = [
-            row["_id"]
-            for row in await aggregate_to_list(
-                Trip,
-                [
-                    {"$match": trip_query},
-                    {"$project": {"startTime": 1}},
-                    {"$sort": {"startTime": -1}},
-                ],
-            )
-        ]
+        trip_ids = await cls._mapped_trip_ids(query)
         profile_query = {
             "trip_id": {"$in": trip_ids},
             "source_geometry": "matchedGps",
         }
-        hex_pipeline = [
+        cell_pipeline = [
             {"$match": profile_query},
             {"$unwind": "$cell_counts"},
             {
                 "$group": {
                     "_id": "$cell_counts.h3",
                     "trip_count": {"$sum": 1},
+                    "trip_ids": {"$push": "$trip_id"},
                     "traversals": {"$sum": "$cell_counts.traversals"},
                     "distance_miles": {"$sum": "$cell_counts.distance_miles"},
                 },
             },
             {"$sort": {"trip_count": -1, "distance_miles": -1, "_id": 1}},
-            {"$limit": MAX_HEX_CELLS},
+            {"$limit": MAX_NAMED_CELLS},
         ]
         segment_pipeline = [
             {"$match": profile_query},
@@ -911,12 +906,12 @@ class MobilityInsightsService:
         ]
         (
             profiled_trip_count,
-            hex_results,
+            cells,
             segment_results,
             geometries,
         ) = await asyncio.gather(
             TripMobilityProfile.find(profile_query).count(),
-            aggregate_to_list(TripMobilityProfile, hex_pipeline),
+            aggregate_to_list(TripMobilityProfile, cell_pipeline),
             aggregate_to_list(TripMobilityProfile, segment_pipeline),
             aggregate_to_list(
                 Trip,
@@ -928,19 +923,6 @@ class MobilityInsightsService:
             ),
         )
 
-        hex_cells = [
-            {
-                "hex": str(item.get("_id")),
-                "trip_count": int(item.get("trip_count") or 0),
-                "traversals": int(item.get("traversals") or 0),
-                "times_driven": int(item.get("trip_count") or 0),
-                "distance_miles": round(float(item.get("distance_miles") or 0.0), 2),
-            }
-            for item in hex_results
-            if item.get("_id")
-        ]
-
-        ranked_cells = [cell["hex"] for cell in hex_cells[:MAX_HEX_STREET_LOOKUPS]]
         segment_end_cells = [
             str(item[end])
             for item in segment_results[:MAX_SEGMENT_LABEL_LOOKUPS]
@@ -948,7 +930,7 @@ class MobilityInsightsService:
             if item.get(end)
         ]
         street_names_by_cell = await cls._resolve_street_names_for_cells(
-            [*ranked_cells, *segment_end_cells],
+            [*(cell["_id"] for cell in cells), *segment_end_cells],
             resolution=H3_RESOLUTION,
         )
 
@@ -979,15 +961,7 @@ class MobilityInsightsService:
                 },
             )
 
-        top_streets = await cls._build_top_streets(
-            profile_query,
-            {
-                cell_id: name
-                for cell_id in ranked_cells
-                if (name := street_names_by_cell.get(cell_id))
-            },
-        )
-
+        top_streets = cls._build_top_streets(cells, street_names_by_cell)
         top_street_keys = {street["street_key"] for street in top_streets}
         # Off the event loop: a long range walks hundreds of thousands of points.
         street_paths_by_key, segment_paths_by_key = await asyncio.to_thread(
@@ -1101,6 +1075,6 @@ class MobilityInsightsService:
             "map_center": cls._build_map_center_from_paths(
                 renderable_top_streets,
                 renderable_top_segments,
-                hex_cells,
+                cells,
             ),
         }
