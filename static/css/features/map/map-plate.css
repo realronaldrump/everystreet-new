@@ -255,6 +255,7 @@ button.view-popover-row:focus-visible {
   background: transparent;
   color: inherit;
   font-size: inherit;
+  letter-spacing: var(--tracking-normal);
   line-height: 1.2;
 }
 

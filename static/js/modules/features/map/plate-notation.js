@@ -53,7 +53,7 @@ export default function initPlateNotation({ registerCleanup }) {
 
   const ScaleControl = globalThis.mapboxgl?.ScaleControl;
   if (ScaleControl) {
-    const scale = new ScaleControl({ maxWidth: 96, unit: "imperial" });
+    const scale = new ScaleControl({ maxWidth: 120, unit: "imperial" });
     scaleEl.replaceChildren(scale.onAdd(map));
     registerCleanup(() => scale.onRemove());
   }

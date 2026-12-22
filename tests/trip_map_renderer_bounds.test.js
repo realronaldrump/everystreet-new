@@ -95,18 +95,20 @@ test("trip map renderer omits features without decoded paths", () => {
   ]);
 });
 
-test("trip map renderer only uses live mapbox layers as deck beforeId", () => {
+test("trips go above the roads and below the lowest live lettering", () => {
   store.map = {
     getStyle() {
       return {
         layers: [
-          { id: "stale-label-layer", type: "symbol" },
-          { id: "road-label-layer", type: "symbol" },
+          { id: "oneway-arrow", type: "symbol", layout: { "icon-image": "arrow" } },
+          { id: "bridge-street", type: "line" },
+          { id: "stale-label-layer", type: "symbol", layout: { "text-field": "Old" } },
+          { id: "road-label-layer", type: "symbol", layout: { "text-field": "Road" } },
         ],
       };
     },
     getLayer(id) {
-      return id === "road-label-layer" ? { id } : null;
+      return id === "stale-label-layer" ? null : { id };
     },
   };
 
